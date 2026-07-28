@@ -1,0 +1,27 @@
+# Configuration for ha_bridge.py
+#
+# Copy to one of these locations on the Pi and fill in your own values:
+#   ~/.config/labrax/ha_bridge.conf     (preferred - outside the repo)
+#   ./ha_bridge.conf                    (gitignored)
+#
+# Every key can also be supplied as an environment variable of the same name,
+# which takes precedence over the file. Under systemd, prefer
+# EnvironmentFile= with a root-owned 0600 file over putting the password here.
+
+# --- MQTT broker (the Home Assistant host, if you run the Mosquitto add-on) ---
+LABRAX_MQTT_HOST=192.168.10.10
+LABRAX_MQTT_PORT=1883
+LABRAX_MQTT_USER=labrax
+LABRAX_MQTT_PASS=CHANGE_ME
+
+# --- The rack controller. Defaults assume the bridge runs on the same Pi. ---
+LABRAX_DATA_URL=http://127.0.0.1:5000/data
+LABRAX_CONTROL_BASE=http://127.0.0.1:5000
+
+# --- Topics ---
+LABRAX_BASE_TOPIC=labrax
+LABRAX_DISCOVERY_PREFIX=homeassistant
+
+# --- Publish interval in seconds. Below ~5 the Home Assistant recorder starts
+#     collecting far more history than the data is worth. ---
+LABRAX_INTERVAL=10

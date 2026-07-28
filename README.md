@@ -45,6 +45,7 @@ flowchart LR
 | `lab_rax_control_v2.py` | Raspberry Pi 3 | Fan regulation, dashboard on port 5000 |
 | `templates/index.html` | Raspberry Pi 3 | The dashboard itself — must sit in `templates/` beside the script |
 | `oled_proxy_v2.py` | Jetson Orin | OLED display, Ollama proxy on 11435, stats server on 11436 |
+| `ha_bridge.py` | Raspberry Pi 3 | Optional. Republishes `/data` to Home Assistant over MQTT |
 
 `oled_proxy_v2.py` sits in front of Ollama and counts tokens as they stream
 past, which is where the tokens/sec figures come from. It also keeps one
@@ -218,6 +219,56 @@ unset there and the SSH control socket lands in `/tmp/lab-rax-ssh/` instead of
 `/run/user/<uid>/`. `RuntimeDirectory=lab-rax-ssh` in the unit is the tidy fix.
 
 ---
+
+## Home Assistant (optional)
+
+`ha_bridge.py` polls `/data` and republishes it over MQTT using Home
+Assistant's discovery protocol. It is a separate process on purpose — the fan
+controller regulates real cooling, so it keeps neither an MQTT dependency nor a
+new way to fall over, and the bridge can be restarted or die without the fans
+noticing.
+
+Two devices appear automatically, with the Jetson listed as connected *via* the
+Pi, since that is how its readings actually arrive:
+
+- **Lab Rax Pi** — Pi temperature, fan duty, control temperature and sensor,
+  link and data source as diagnostics, plus the controls: fan mode and auto
+  sensor as `select`, manual speed as a `number`, Jetson polling as a `switch`.
+- **Lab Rax Jetson** — CPU/GPU/NVMe and SoC temperatures, power, CPU and GPU
+  load, unified RAM, swap, tokens/sec, token counts, model and Ollama status.
+
+Home Assistant remains a client. The Pi keeps deciding what the fans do; MQTT
+commands go straight back out as the same HTTP calls the web page already makes,
+so the two interfaces cannot disagree.
+
+### Setup
+
+```bash
+pip3 install paho-mqtt
+```
+
+Copy `ha_bridge.conf.example` to `~/.config/labrax/ha_bridge.conf` and fill in
+your broker details, or supply them as `LABRAX_*` environment variables, which
+take precedence. **The real config is gitignored — no credentials belong in this
+repository.** Under systemd prefer `EnvironmentFile=` pointing at a root-owned
+`0600` file.
+
+```bash
+scp ha_bridge.py ha_bridge.conf.example labrax-ha-bridge.service rax@192.168.10.16:~/
+```
+
+### Notes
+
+Entities that can go null — anything from the Jetson while it is off or
+unreachable — carry an availability guard and become properly *unavailable*
+rather than showing the string `None` or freezing on a stale number. The link
+and data-source sensors are the exception: for those, `none` is a meaningful
+reading worth keeping in the history.
+
+The publish interval defaults to 10 s and values are rounded before sending.
+Home Assistant only writes a history row when a value actually changes, so
+rounding is what keeps the recorder database from growing without telling you
+anything. Below roughly 5 s the churn stops being worth it.
 
 ## HTTP endpoints
 

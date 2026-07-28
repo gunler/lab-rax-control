@@ -1,0 +1,31 @@
+[Unit]
+Description=Lab Rax Home Assistant MQTT bridge
+# The bridge only republishes what the controller serves, so it has nothing to
+# do until that is up. Wants= rather than Requires= so a controller restart
+# does not drag the bridge down with it - it simply logs and retries.
+After=network-online.target labrax-control.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rax
+WorkingDirectory=/home/rax
+ExecStart=/usr/bin/python3 /home/rax/ha_bridge.py
+
+# Keep the MQTT password out of the unit file and out of `systemctl show`.
+# Create it root-owned and chmod 600:
+#   sudo install -m 600 -o root -g root /dev/null /etc/labrax-ha-bridge.env
+EnvironmentFile=-/etc/labrax-ha-bridge.env
+
+Restart=always
+RestartSec=10
+
+# Nothing here needs write access outside its own runtime directory.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=
+
+[Install]
+WantedBy=multi-user.target

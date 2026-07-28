@@ -4,6 +4,9 @@ __pycache__/
 # Local Claude Code tool permissions, not project configuration
 .claude/
 
+# Real bridge config - contains the MQTT password. Only the .example is tracked.
+ha_bridge.conf
+
 # Superseded originals. Kept on the dev machine as a rollback reference,
 # deliberately not tracked - see README, "Repository contents".
 lab_rax_control.py
