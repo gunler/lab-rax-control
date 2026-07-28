@@ -1,0 +1,11 @@
+__pycache__/
+*.py[cod]
+
+# Local Claude Code tool permissions, not project configuration
+.claude/
+
+# Superseded originals. Kept on the dev machine as a rollback reference,
+# deliberately not tracked - see README, "Repository contents".
+lab_rax_control.py
+oled_proxy.py
+/index.html

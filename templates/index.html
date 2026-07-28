@@ -1,0 +1,777 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>lab-rax-control</title>
+<meta name="theme-color" content="#060907">
+<!-- Fan icon inlined as a data URI: keeps the dashboard a single file with no
+     extra request to the Pi, and no second file to copy alongside the app. -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2264%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2212%22 fill=%22%23060907%22/%3E%3Cg fill=%22%2335ff70%22%3E%3Cpath d=%22M32 32Q33 13 47 9Q53 23 32 32Z%22/%3E%3Cpath d=%22M32 32Q51 33 55 47Q41 53 32 32Z%22/%3E%3Cpath d=%22M32 32Q31 51 17 55Q11 41 32 32Z%22/%3E%3Cpath d=%22M32 32Q13 31 9 17Q23 11 32 32Z%22/%3E%3C/g%3E%3Ccircle cx=%2232%22 cy=%2232%22 r=%226%22 fill=%22%23a6ffc0%22/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #060907;
+    --bg-panel: rgba(30, 122, 61, 0.06);
+    --fg: #35ff70;
+    --fg-bright: #a6ffc0;
+    --fg-dim: #1e7a3d;
+    --amber: #ffb300;
+    --red: #ff5252;
+    --border: #1e7a3d;
+    --mono: 'JetBrains Mono', 'IBM Plex Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 14px;
+    min-height: 100vh;
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, 0) 0px,
+      rgba(0, 0, 0, 0) 1px,
+      rgba(0, 0, 0, 0.25) 2px
+    );
+    z-index: 50;
+    mix-blend-mode: multiply;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .crt-flicker { animation: flicker 6s infinite; }
+  }
+  @keyframes flicker {
+    0%, 96%, 100% { opacity: 1; }
+    97% { opacity: 0.96; }
+    98% { opacity: 1; }
+  }
+
+  .screen {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 18px 16px 40px;
+  }
+
+  /* ---------------- HEADER ---------------- */
+  .titlebar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 22px;
+  }
+  .titlebar h1 {
+    font-size: 18px;
+    letter-spacing: 0.12em;
+    margin: 0;
+    color: var(--fg-bright);
+    text-shadow: 0 0 6px rgba(53, 255, 112, 0.5);
+  }
+  .titlebar h1 .cursor {
+    display: inline-block;
+    width: 9px;
+    height: 15px;
+    background: var(--fg-bright);
+    margin-left: 4px;
+    vertical-align: -2px;
+    animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .conn {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--fg-dim);
+    flex-wrap: wrap;
+  }
+  .conn .link { display: flex; align-items: center; gap: 6px; }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--fg-dim);
+    box-shadow: none;
+    flex-shrink: 0;
+  }
+  .dot.online { background: var(--fg); box-shadow: 0 0 6px var(--fg); animation: pulse 2s ease-in-out infinite; }
+  .dot.offline { background: var(--red); box-shadow: 0 0 6px var(--red); }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  /* ---------------- PANELS ---------------- */
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 22px 20px;
+  }
+  @media (max-width: 760px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .wide { grid-column: 1 / -1; }
+
+  .panel {
+    position: relative;
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    padding: 18px 16px 14px;
+    min-width: 0;
+  }
+  .panel-title {
+    position: absolute;
+    top: -9px;
+    left: 14px;
+    background: var(--bg);
+    padding: 0 8px;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    color: var(--fg-bright);
+  }
+
+  .row { display: flex; justify-content: space-between; gap: 10px; margin: 4px 0; flex-wrap: nowrap; }
+  .row .k { color: var(--fg-dim); white-space: nowrap; }
+  .row .v { color: var(--fg); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; min-width: 0; flex-shrink: 1; }
+
+  .sub { color: var(--fg-dim); font-size: 11px; letter-spacing: 0.12em; margin: 12px 0 2px; }
+
+  .status-word {
+    font-size: 22px;
+    letter-spacing: 0.08em;
+    font-weight: 700;
+    white-space: nowrap;
+    height: 27px;
+    line-height: 27px;
+  }
+  .status-idle { color: var(--fg-dim); }
+  .status-loading { color: var(--amber); animation: pulse 1.4s ease-in-out infinite; }
+  .status-generating { color: var(--fg-bright); text-shadow: 0 0 8px rgba(53,255,112,0.6); }
+  .status-offline { color: var(--red); }
+
+  .big-number {
+    font-size: 30px;
+    color: var(--fg-bright);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .sparkline {
+    font-size: 20px;
+    letter-spacing: 1px;
+    color: var(--fg);
+    white-space: pre;
+    overflow: hidden;
+    margin-top: 6px;
+    height: 24px;
+    line-height: 24px;
+    min-width: 0;
+    width: 100%;
+    text-align: right;
+  }
+  .sparkline.small { font-size: 16px; height: 20px; line-height: 20px; }
+
+  .gauge {
+    font-size: 13px;
+    white-space: pre;
+    margin: 3px 0;
+    height: 18px;
+    line-height: 18px;
+    overflow: hidden;
+  }
+  .gauge .bar-ok { color: var(--fg); }
+  .gauge .bar-warn { color: var(--amber); }
+  .gauge .bar-hot { color: var(--red); }
+  .gauge .track { color: #10331d; }
+  .gauge .lbl { color: var(--fg-dim); }
+
+  .cores {
+    font-size: 16px;
+    letter-spacing: 2px;
+    color: var(--fg);
+    margin-top: 4px;
+    height: 20px;
+    line-height: 20px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .model-name {
+    font-size: 18px;
+    color: var(--fg-bright);
+    word-break: break-all;
+  }
+
+  .na { color: var(--fg-dim); }
+
+  /* ---------------- CONTROLS ---------------- */
+  .ctl { margin-top: 14px; }
+  .ctl label {
+    display: block;
+    color: var(--fg-dim);
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    margin-bottom: 5px;
+  }
+  .ctl select {
+    width: 100%;
+    background: #071008;
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 13px;
+    padding: 6px 8px;
+    cursor: pointer;
+    appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--fg-dim) 50%),
+                      linear-gradient(135deg, var(--fg-dim) 50%, transparent 50%);
+    background-position: calc(100% - 15px) center, calc(100% - 10px) center;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+  }
+  .ctl select:focus-visible, .ctl input:focus-visible { outline: 2px solid var(--fg-bright); }
+  .ctl select option { background: #071008; color: var(--fg); }
+
+  .ctl input[type=range] {
+    width: 100%;
+    appearance: none;
+    height: 18px;
+    background: transparent;
+    cursor: pointer;
+    margin: 0;
+  }
+  .ctl input[type=range]::-webkit-slider-runnable-track {
+    height: 6px;
+    background: #10331d;
+    border: 1px solid var(--border);
+  }
+  .ctl input[type=range]::-webkit-slider-thumb {
+    appearance: none;
+    width: 10px;
+    height: 16px;
+    margin-top: -6px;
+    background: var(--fg);
+    box-shadow: 0 0 6px var(--fg);
+    border: 0;
+  }
+  .ctl input[type=range]::-moz-range-track {
+    height: 6px;
+    background: #10331d;
+    border: 1px solid var(--border);
+  }
+  .ctl input[type=range]::-moz-range-thumb {
+    width: 10px;
+    height: 16px;
+    border-radius: 0;
+    background: var(--fg);
+    box-shadow: 0 0 6px var(--fg);
+    border: 0;
+  }
+  .ctl.disabled { opacity: 0.4; }
+
+  .ctl-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 14px 18px;
+  }
+
+  .footer {
+    margin-top: 26px;
+    font-size: 11px;
+    color: var(--fg-dim);
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+</style>
+</head>
+<body class="crt-flicker">
+  <div class="screen">
+
+    <div class="titlebar">
+      <h1>LAB::RAX::CONTROL<span class="cursor"></span></h1>
+      <div class="conn">
+        <span class="link"><span class="dot offline" id="dotPi"></span><span id="txtPi">pi offline</span></span>
+        <span class="link"><span class="dot offline" id="dotJetson"></span><span id="txtJetson">jetson</span></span>
+        <span class="link"><span class="dot offline" id="dotOtop"></span><span id="txtOtop">otop</span></span>
+        <span id="clock"></span>
+      </div>
+    </div>
+
+    <div class="grid">
+
+      <div class="panel">
+        <span class="panel-title">─ TOKENS ─</span>
+        <div class="status-word status-idle" id="statusWord">IDLE</div>
+        <div class="row"><span class="k">tok/s</span>
+          <span class="v big-number" id="tpsVal">0.0</span></div>
+        <div class="sparkline" id="spark"></div>
+        <div class="row"><span class="k">output tokens</span><span class="v" id="tokensVal">–</span></div>
+        <div class="row"><span class="k">prompt tokens</span><span class="v" id="promptVal">–</span></div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ MODEL ─</span>
+        <div class="model-name" id="modelName">–</div>
+        <div class="row" style="margin-top:10px;"><span class="k">context window</span><span class="v" id="ollamaCtx">–</span></div>
+        <div class="row"><span class="k">ollama ps</span><span class="v" id="ollamaModel">–</span></div>
+        <div class="row"><span class="k">link</span><span class="v" id="jetsonLink">–</span></div>
+        <div class="row"><span class="k">jetson ip</span><span class="v" id="jetsonIp">–</span></div>
+        <div class="row"><span class="k">pi ip</span><span class="v" id="piIp">–</span></div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ TEMPERATURES ─</span>
+        <div class="gauge" id="tPi">pi   –</div>
+        <div class="gauge" id="tCpu">cpu  –</div>
+        <div class="gauge" id="tGpu">gpu  –</div>
+        <div class="gauge" id="tNvme">nvme –</div>
+        <div class="sub">─ SOC ─</div>
+        <div class="gauge" id="tSoc0">soc0 –</div>
+        <div class="gauge" id="tSoc1">soc1 –</div>
+        <div class="gauge" id="tSoc2">soc2 –</div>
+        <div class="row" style="margin-top:8px;"><span class="k">source</span><span class="v" id="tempSource">–</span></div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ JETSON LOAD ─</span>
+        <div class="row"><span class="k">cpu load</span><span class="v" id="cpuLoadVal">–</span></div>
+        <div class="gauge" id="cpuGauge"></div>
+        <div class="sparkline small" id="cpuSpark"></div>
+        <div class="row" style="margin-top:10px;"><span class="k">gr3d (gpu load)</span><span class="v" id="gpuLoadVal">–</span></div>
+        <div class="gauge" id="gpuGauge"></div>
+        <div class="sparkline small" id="gpuSpark"></div>
+        <div class="sub">─ CORES ─</div>
+        <div class="cores" id="coreBars">–</div>
+        <div class="row"><span class="k">load avg</span><span class="v" id="loadAvg">– – –</span></div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ UNIFIED MEM / SWAP / POWER ─</span>
+        <div class="row"><span class="k">unified ram</span></div>
+        <div class="gauge" id="ramGauge"></div>
+        <div class="row"><span class="k">used / total</span><span class="v" id="ramNums">– / –</span></div>
+        <div class="row" style="margin-top:12px;"><span class="k">swap</span></div>
+        <div class="gauge" id="swapGauge"></div>
+        <div class="row"><span class="k">used / total</span><span class="v" id="swapNums">– / –</span></div>
+        <div class="row"><span class="k">cached (zram)</span><span class="v" id="swapCached">–</span></div>
+        <div class="row" style="margin-top:12px;"><span class="k">vdd_in</span>
+          <span class="v big-number" id="powerVal">–</span></div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ OLLAMA PROCESS ─</span>
+        <div class="row"><span class="k">cpu</span><span class="v" id="procCpu">–</span></div>
+        <div class="row"><span class="k">threads</span><span class="v" id="procThreads">–</span></div>
+        <div class="row"><span class="k">rss</span><span class="v" id="procRss">–</span></div>
+        <div class="sub">─ JETSON STATS ─</div>
+        <div class="ctl">
+          <label for="selJetson">hämtning från jetson</label>
+          <select id="selJetson">
+            <option value="on">ON</option>
+            <option value="off">OFF</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="panel wide">
+        <span class="panel-title">─ FAN CONTROL ─</span>
+        <div class="row">
+          <span class="k">mode</span>
+          <span class="v" id="fanMode">–</span>
+        </div>
+        <div class="row"><span class="k">duty</span><span class="v big-number" id="fanDuty">0%</span></div>
+        <div class="gauge" id="fanGauge"></div>
+        <div class="sparkline small" id="fanSpark"></div>
+        <div class="row" style="margin-top:8px;"><span class="k">reglerar efter</span><span class="v" id="fanSource">–</span></div>
+        <div class="row"><span class="k">regler-temp</span><span class="v" id="fanTemp">–</span></div>
+
+        <div class="ctl-grid" style="margin-top:18px;">
+          <div class="ctl">
+            <label for="selMode">fläktläge</label>
+            <select id="selMode">
+              <option value="AUTO">AUTO</option>
+              <option value="MANUAL">MANUAL</option>
+            </select>
+          </div>
+          <div class="ctl">
+            <label for="selSensor">auto styrs av</label>
+            <select id="selSensor">
+              <option value="highest">högsta temp</option>
+              <option value="pi">pi cpu</option>
+              <option value="jetson_cpu">jetson cpu</option>
+              <option value="jetson_gpu">jetson gpu</option>
+              <option value="jetson_nvme">jetson nvme</option>
+            </select>
+          </div>
+          <div class="ctl" id="dutyCtl">
+            <label for="rngDuty">manuell hastighet: <span id="rngDutyVal">0</span>%</label>
+            <input type="range" id="rngDuty" min="0" max="100" step="1" value="0">
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <div class="footer">
+      <span id="footLeft">polling every 1s</span>
+      <span>lab-rax-control · pi-hosted · jetson via ssh + otop:11436</span>
+    </div>
+
+  </div>
+
+<script>
+(function () {
+  const SPARK_CHARS = '▁▂▃▄▅▆▇█';
+  const HISTORY_LEN = 44;
+
+  // Circular buffer for tok/s: the first sample lands in the rightmost slot,
+  // each following sample fills one slot further to the left. Once every slot
+  // has been written the pointer wraps back to the right and overwrites from
+  // there - there's no shifting/scrolling. Same behaviour as jetson-otop.
+  const tpsHistory = new Array(HISTORY_LEN).fill(null);
+  let writeIndex = HISTORY_LEN - 1;
+
+  // The load/duty histories replace the old scrolling line charts, so they
+  // scroll left instead of wrapping.
+  const cpuHistory = [];
+  const gpuHistory = [];
+  const fanHistory = [];
+
+  const el = function (id) { return document.getElementById(id); };
+
+  const els = {
+    dotPi: el('dotPi'), txtPi: el('txtPi'),
+    dotJetson: el('dotJetson'), txtJetson: el('txtJetson'),
+    dotOtop: el('dotOtop'), txtOtop: el('txtOtop'),
+    clock: el('clock'),
+    statusWord: el('statusWord'),
+    tpsVal: el('tpsVal'), spark: el('spark'),
+    tokensVal: el('tokensVal'), promptVal: el('promptVal'),
+    modelName: el('modelName'), ollamaCtx: el('ollamaCtx'), ollamaModel: el('ollamaModel'),
+    jetsonLink: el('jetsonLink'), jetsonIp: el('jetsonIp'), piIp: el('piIp'),
+    tPi: el('tPi'), tCpu: el('tCpu'), tGpu: el('tGpu'), tNvme: el('tNvme'),
+    tSoc0: el('tSoc0'), tSoc1: el('tSoc1'), tSoc2: el('tSoc2'),
+    tempSource: el('tempSource'),
+    cpuLoadVal: el('cpuLoadVal'), cpuGauge: el('cpuGauge'), cpuSpark: el('cpuSpark'),
+    gpuLoadVal: el('gpuLoadVal'), gpuGauge: el('gpuGauge'), gpuSpark: el('gpuSpark'),
+    coreBars: el('coreBars'), loadAvg: el('loadAvg'),
+    ramGauge: el('ramGauge'), ramNums: el('ramNums'), powerVal: el('powerVal'),
+    swapGauge: el('swapGauge'), swapNums: el('swapNums'), swapCached: el('swapCached'),
+    procCpu: el('procCpu'), procThreads: el('procThreads'), procRss: el('procRss'),
+    fanMode: el('fanMode'), fanDuty: el('fanDuty'), fanGauge: el('fanGauge'),
+    fanSpark: el('fanSpark'), fanSource: el('fanSource'), fanTemp: el('fanTemp'),
+    selMode: el('selMode'), selSensor: el('selSensor'), selJetson: el('selJetson'),
+    rngDuty: el('rngDuty'), rngDutyVal: el('rngDutyVal'), dutyCtl: el('dutyCtl'),
+  };
+
+  function tickClock() {
+    els.clock.textContent = new Date().toLocaleTimeString('sv-SE');
+  }
+  tickClock();
+  setInterval(tickClock, 1000);
+
+  /* ---------- renderers ---------- */
+
+  function barHtml(percent, width, warn, hot, suffix) {
+    const p = Math.max(0, Math.min(100, percent));
+    const filled = Math.round((p / 100) * width);
+    const cls = p >= hot ? 'bar-hot' : (p >= warn ? 'bar-warn' : 'bar-ok');
+    return '[<span class="' + cls + '">' + '█'.repeat(filled) + '</span>' +
+           '<span class="track">' + '░'.repeat(width - filled) + '</span>] ' + suffix;
+  }
+
+  function pctBar(percent, width) {
+    if (percent == null) return '<span class="na">n/a</span>';
+    const p = Math.max(0, Math.min(100, percent));
+    return barHtml(p, width || 24, 60, 85, p.toFixed(0) + '%');
+  }
+
+  // Temperatures map 0-100 degC onto the bar, amber from 65, red from 80.
+  function tempBar(label, celsius, width) {
+    const pad = (label + '     ').slice(0, 5);
+    if (celsius == null) {
+      return '<span class="lbl">' + pad + '</span><span class="na">n/a</span>';
+    }
+    return '<span class="lbl">' + pad + '</span>' +
+           barHtml(celsius, width || 20, 65, 80, celsius.toFixed(1) + '°C');
+  }
+
+  function sparkWrapped(values) {
+    const known = values.filter(function (v) { return v != null; });
+    const max = Math.max.apply(null, known.concat([1]));
+    return values.map(function (v) {
+      if (v == null) return ' ';
+      const idx = Math.min(SPARK_CHARS.length - 1, Math.round((v / max) * (SPARK_CHARS.length - 1)));
+      return SPARK_CHARS[idx];
+    }).join('');
+  }
+
+  // Fixed 0-100 scale, right-aligned, oldest sample falls off the left edge.
+  function sparkScroll(values) {
+    const body = values.map(function (v) {
+      if (v == null) return ' ';
+      const p = Math.max(0, Math.min(100, v));
+      const idx = Math.min(SPARK_CHARS.length - 1, Math.round((p / 100) * (SPARK_CHARS.length - 1)));
+      return SPARK_CHARS[idx];
+    }).join('');
+    return ' '.repeat(Math.max(0, HISTORY_LEN - values.length)) + body;
+  }
+
+  function push(arr, v) {
+    arr.push(v);
+    while (arr.length > HISTORY_LEN) arr.shift();
+  }
+
+  function coreBars(cores) {
+    if (!cores || !cores.length) return '–';
+    return cores.map(function (v) {
+      const idx = Math.min(SPARK_CHARS.length - 1, Math.round((v / 100) * (SPARK_CHARS.length - 1)));
+      return SPARK_CHARS[idx];
+    }).join(' ');
+  }
+
+  function fmtMb(mb) {
+    if (mb == null) return '–';
+    if (mb >= 1024) return (mb / 1024).toFixed(1) + ' GB';
+    return Math.round(mb) + ' MB';
+  }
+
+  function setDot(dot, text, ok, label) {
+    dot.className = 'dot ' + (ok ? 'online' : 'offline');
+    text.textContent = label;
+  }
+
+  /* ---------- control sync ----------
+     Server state drives the widgets, except while the user is actually
+     touching one - otherwise a poll landing mid-drag would yank the slider
+     back to the last value the server saw. */
+
+  let dragging = false;
+
+  function syncControl(node, value) {
+    if (document.activeElement === node) return;
+    if (node.value !== value) node.value = value;
+  }
+
+  /* ---------- main render ---------- */
+
+  function render(d) {
+    const jetson = d.jetson || {};
+    const otop = d.otop;
+    const fan = d.fan || {};
+    const pi = d.pi || {};
+
+    setDot(els.dotJetson, els.txtJetson, jetson.online,
+           jetson.enabled ? (jetson.online ? 'jetson online' : 'jetson offline') : 'jetson off');
+    setDot(els.dotOtop, els.txtOtop, !!otop, otop ? 'otop online' : 'otop n/a');
+
+    /* --- TOKENS --- */
+    if (otop) {
+      const st = otop.status || 'idle';
+      els.statusWord.textContent = st.toUpperCase();
+      els.statusWord.className = 'status-word status-' + st;
+      els.tpsVal.textContent = (otop.tps || 0).toFixed(1);
+      els.tokensVal.textContent = otop.tokens || 0;
+      els.promptVal.textContent = otop.prompt_tokens || 0;
+
+      tpsHistory[writeIndex] = otop.tps || 0;
+      writeIndex--;
+      if (writeIndex < 0) writeIndex = HISTORY_LEN - 1;
+    } else {
+      els.statusWord.textContent = 'NO PROXY';
+      els.statusWord.className = 'status-word status-offline';
+      els.tpsVal.textContent = '0.0';
+      els.tokensVal.textContent = '–';
+      els.promptVal.textContent = '–';
+    }
+    els.spark.textContent = sparkWrapped(tpsHistory);
+
+    /* --- MODEL --- */
+    const ollama = d.ollama || {};
+    els.modelName.textContent = (otop && otop.model) ? otop.model : (ollama.model || '–');
+    els.ollamaCtx.textContent = ollama.ctx || '–';
+    els.ollamaModel.textContent = ollama.model || '–';
+    // Running on the fallback path is not an error, but it is worth noticing -
+    // amber rather than red, since everything still works.
+    if (!jetson.link) {
+      els.jetsonLink.textContent = 'no path';
+      els.jetsonLink.style.color = '';
+    } else {
+      els.jetsonLink.textContent = jetson.link + (jetson.control_master ? ' · muxed' : '');
+      els.jetsonLink.style.color = jetson.link_fallback ? 'var(--amber)' : '';
+    }
+    els.jetsonIp.textContent = jetson.ip || '–';
+    els.piIp.textContent = pi.ip || '–';
+
+    /* --- TEMPERATURES --- */
+    els.tPi.innerHTML = tempBar('pi', pi.temp);
+    els.tCpu.innerHTML = tempBar('cpu', jetson.cpu);
+    els.tGpu.innerHTML = tempBar('gpu', jetson.gpu);
+    els.tNvme.innerHTML = tempBar('nvme', jetson.nvme);
+    els.tSoc0.innerHTML = tempBar('soc0', jetson.soc0);
+    els.tSoc1.innerHTML = tempBar('soc1', jetson.soc1);
+    els.tSoc2.innerHTML = tempBar('soc2', jetson.soc2);
+
+    // 'stats' is the fast path via oled_proxy; 'ssh' means that feed went away
+    // and the poller took over. Working, but worth noticing - hence amber.
+    if (jetson.source === 'stats') {
+      els.tempSource.textContent = 'otop /stats';
+      els.tempSource.style.color = '';
+    } else if (jetson.source === 'ssh') {
+      els.tempSource.textContent = 'ssh (fallback)';
+      els.tempSource.style.color = 'var(--amber)';
+    } else {
+      els.tempSource.textContent = '–';
+      els.tempSource.style.color = '';
+    }
+
+    /* --- LOAD ---
+       tegrastats over SSH is the primary source; the otop feed is the
+       fallback so the gauges keep moving if SSH is the part that's down. */
+    const sys = (otop && otop.system) || {};
+    const cpuLoad = jetson.cpu_load != null ? jetson.cpu_load
+                  : (sys.cpu_percent != null ? sys.cpu_percent : null);
+    const gpuLoad = jetson.gpu_load != null ? jetson.gpu_load
+                  : (sys.gpu_percent != null ? sys.gpu_percent : null);
+
+    els.cpuLoadVal.textContent = cpuLoad == null ? '–' : cpuLoad.toFixed(0) + '%';
+    els.cpuGauge.innerHTML = pctBar(cpuLoad);
+    push(cpuHistory, cpuLoad);
+    els.cpuSpark.textContent = sparkScroll(cpuHistory);
+
+    els.gpuLoadVal.textContent = gpuLoad == null ? '–' : gpuLoad.toFixed(0) + '%';
+    els.gpuGauge.innerHTML = pctBar(gpuLoad);
+    push(gpuHistory, gpuLoad);
+    els.gpuSpark.textContent = sparkScroll(gpuHistory);
+
+    els.coreBars.textContent = coreBars(sys.per_core);
+    const la = sys.load_avg || [];
+    els.loadAvg.textContent = la.length
+      ? la.map(function (x) { return x.toFixed(2); }).join('  ')
+      : '– – –';
+
+    /* --- UNIFIED MEM / POWER --- */
+    els.ramGauge.innerHTML = pctBar(sys.ram_percent != null ? sys.ram_percent : null);
+    els.ramNums.textContent = (sys.ram_used_mb != null || sys.ram_total_mb != null)
+      ? fmtMb(sys.ram_used_mb) + ' / ' + fmtMb(sys.ram_total_mb)
+      : '– / –';
+
+    // Swap comes from tegrastats. Thresholds are tighter than the load gauges
+    // on purpose: swap in use at all means the unified RAM has run out.
+    const swUsed = jetson.swap_used_mb, swTotal = jetson.swap_total_mb;
+    if (swTotal == null) {
+      els.swapGauge.innerHTML = '<span class="na">n/a</span>';
+      els.swapNums.textContent = '– / –';
+    } else if (swTotal === 0) {
+      els.swapGauge.innerHTML = '<span class="na">no swap configured</span>';
+      els.swapNums.textContent = '– / –';
+    } else {
+      els.swapGauge.innerHTML = barHtml(
+        (swUsed / swTotal) * 100, 24, 25, 60, (100 * swUsed / swTotal).toFixed(0) + '%');
+      els.swapNums.textContent = fmtMb(swUsed) + ' / ' + fmtMb(swTotal);
+    }
+    els.swapCached.textContent = jetson.swap_cached_mb == null
+      ? '–' : fmtMb(jetson.swap_cached_mb);
+
+    els.powerVal.textContent = jetson.power == null ? '–' : jetson.power.toFixed(2) + ' W';
+
+    /* --- OLLAMA PROCESS --- */
+    const proc = sys.ollama_process;
+    if (proc) {
+      els.procCpu.textContent = (proc.cpu_percent || 0).toFixed(1) + '%';
+      els.procThreads.textContent = proc.threads;
+      els.procRss.textContent = fmtMb(proc.rss_mb);
+    } else {
+      els.procCpu.textContent = otop ? 'not found' : '–';
+      els.procThreads.textContent = '–';
+      els.procRss.textContent = '–';
+    }
+
+    /* --- FAN --- */
+    const duty = fan.duty || 0;
+    els.fanMode.textContent = fan.mode || '–';
+    els.fanDuty.textContent = duty + '%';
+    els.fanGauge.innerHTML = pctBar(duty);
+    push(fanHistory, duty);
+    els.fanSpark.textContent = sparkScroll(fanHistory);
+    els.fanSource.textContent = fan.control_source || '–';
+    els.fanTemp.textContent = fan.control_temp == null ? '–' : fan.control_temp.toFixed(1) + '°C';
+
+    syncControl(els.selMode, fan.mode || 'AUTO');
+    syncControl(els.selSensor, fan.sensor || 'highest');
+    syncControl(els.selJetson, jetson.enabled ? 'on' : 'off');
+
+    if (!dragging && document.activeElement !== els.rngDuty) {
+      els.rngDuty.value = fan.manual_duty != null ? fan.manual_duty : 0;
+      els.rngDutyVal.textContent = els.rngDuty.value;
+    }
+    els.dutyCtl.className = 'ctl' + (fan.mode === 'MANUAL' ? '' : ' disabled');
+  }
+
+  /* ---------- polling ---------- */
+
+  function poll() {
+    fetch('/data', { cache: 'no-store' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('bad status ' + res.status);
+        return res.json();
+      })
+      .then(function (d) {
+        setDot(els.dotPi, els.txtPi, true, 'pi online');
+        render(d);
+      })
+      .catch(function () {
+        setDot(els.dotPi, els.txtPi, false, 'pi offline');
+        setDot(els.dotJetson, els.txtJetson, false, 'jetson');
+        setDot(els.dotOtop, els.txtOtop, false, 'otop');
+      });
+  }
+
+  /* ---------- control wiring ---------- */
+
+  function send(path) {
+    return fetch(path, { cache: 'no-store' }).catch(function () {});
+  }
+
+  els.selMode.addEventListener('change', function () {
+    send('/set_mode/' + encodeURIComponent(this.value)).then(poll);
+  });
+  els.selSensor.addEventListener('change', function () {
+    send('/set_sensor/' + encodeURIComponent(this.value)).then(poll);
+  });
+  els.selJetson.addEventListener('change', function () {
+    send('/toggle_jetson/' + encodeURIComponent(this.value)).then(poll);
+  });
+
+  els.rngDuty.addEventListener('pointerdown', function () { dragging = true; });
+  els.rngDuty.addEventListener('pointerup', function () { dragging = false; });
+  els.rngDuty.addEventListener('input', function () {
+    els.rngDutyVal.textContent = this.value;
+    send('/set_duty/' + encodeURIComponent(this.value));
+  });
+  els.rngDuty.addEventListener('change', function () {
+    dragging = false;
+    send('/set_duty/' + encodeURIComponent(this.value)).then(poll);
+  });
+
+  poll();
+  setInterval(poll, 1000);
+})();
+</script>
+</body>
+</html>

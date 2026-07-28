@@ -1,0 +1,5 @@
+# These files are deployed to Linux. This machine has core.autocrlf=true, which
+# would rewrite the working copy to CRLF - and a trailing \r on the shebang line
+# makes the scripts fail to start on the Pi and the Jetson. Pin everything to LF
+# in both the repository and the working tree.
+* text=auto eol=lf
