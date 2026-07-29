@@ -44,7 +44,7 @@ flowchart LR
 |---|---|---|
 | `lab_rax_control_v2.py` | Raspberry Pi 3 | Fan regulation, dashboard on port 5000 |
 | `templates/index.html` | Raspberry Pi 3 | The dashboard itself — must sit in `templates/` beside the script |
-| `oled_proxy_v2.py` | Jetson Orin | OLED display, Ollama proxy on 11435, stats server on 11436 |
+| `oled_proxy_v2.py` | Jetson Orin | OLED display, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
 | `ha_bridge.py` | Raspberry Pi 3 | Optional. Republishes `/data` to Home Assistant over MQTT |
 
 `oled_proxy_v2.py` sits in front of Ollama and counts tokens as they stream
@@ -204,8 +204,16 @@ scp -r lab_rax_control_v2.py templates rax@192.168.10.16:~/
 ```
 
 ```bash
-scp oled_proxy_v2.py max@192.168.10.38:~/
+scp oled_proxy_v2.py max@192.168.10.38:~/oled_proxy.py
 ```
+
+**Mind the rename.** On the Jetson the file is installed as `oled_proxy.py`,
+which is also the name of the superseded original sitting next to it in this
+directory (untracked — see "Repository contents"). Copying `oled_proxy.py`
+instead of `oled_proxy_v2.py` silently downgrades the Jetson: `/stats` stops
+carrying `temps_c`, the Pi quietly falls back to its SSH poller, and everything
+keeps working well enough that you would not notice. The `source` row on the
+dashboard reading `ssh (fallback)` is the tell.
 
 **Restart the Jetson side only while it is idle** — it proxies Ollama on 11435,
 so restarting drops any inference in flight.
