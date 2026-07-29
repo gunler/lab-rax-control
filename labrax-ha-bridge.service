@@ -1,9 +1,12 @@
 [Unit]
 Description=Lab Rax Home Assistant MQTT bridge
 # The bridge only republishes what the controller serves, so it has nothing to
-# do until that is up. Wants= rather than Requires= so a controller restart
-# does not drag the bridge down with it - it simply logs and retries.
-After=network-online.target labrax-control.service
+# do until that is up. Note the underscores: the controller unit is
+# lab_rax_control.service, and naming it wrongly here makes the ordering a
+# silent no-op - systemd ignores After= entries for units it does not know.
+# Wants= is deliberately not used, so a controller restart does not drag the
+# bridge down with it; it simply logs and retries.
+After=network-online.target lab_rax_control.service
 Wants=network-online.target
 
 [Service]
