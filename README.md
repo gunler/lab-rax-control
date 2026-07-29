@@ -199,9 +199,26 @@ logo bitmap.
 
 ## Deployment
 
+Target layout:
+
+| Machine | Path | Contents |
+|---|---|---|
+| Pi | `~/fan-ctrl/` | `lab_rax_control_v2.py`, `templates/index.html` |
+| Pi | `~/ha_labrax/` | `ha_bridge.py`, `ha_bridge.conf` |
+| Jetson | `~/` | `oled_proxy.py` (the v2 file, renamed) |
+
 ```bash
-scp -r lab_rax_control_v2.py templates rax@192.168.10.16:~/
+scp lab_rax_control_v2.py rax@192.168.10.16:~/fan-ctrl/
 ```
+
+```bash
+scp templates/index.html rax@192.168.10.16:~/fan-ctrl/templates/
+```
+
+Name the file rather than the directory. OpenSSH 9 moved `scp` onto the SFTP
+protocol, where `scp -r templates host:~/fan-ctrl/` can nest into
+`~/fan-ctrl/templates/templates/` when the destination already exists, instead
+of merging the way the old implementation did.
 
 ```bash
 scp oled_proxy_v2.py max@192.168.10.38:~/oled_proxy.py
@@ -271,7 +288,14 @@ repository.** Under systemd prefer `EnvironmentFile=` pointing at a root-owned
 `0600` file.
 
 ```bash
-scp ha_bridge.py ha_bridge.conf.example labrax-ha-bridge.service rax@192.168.10.16:~/
+scp ha_bridge.py ha_bridge.conf.example rax@192.168.10.16:~/ha_labrax/
+```
+
+The service unit goes to `/etc/systemd/system/`, so stage it in `/tmp` and
+install it from there:
+
+```bash
+scp labrax-ha-bridge.service rax@192.168.10.16:/tmp/
 ```
 
 ### Notes
