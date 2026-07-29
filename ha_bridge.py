@@ -304,13 +304,15 @@ ENTITIES = [
     # From `ollama ps` over SSH rather than the stats feed. "100% GPU" is the
     # healthy answer; anything naming CPU means the model spilled out of GPU
     # memory, which is worth being able to alert on.
+    # Both go null when nothing is loaded, so they report unavailable instead
+    # of claiming a placement or a context size that does not exist.
     ("sensor", "jetson_processor", "Processor", DEV_JETSON,
      sensor("value_json.ollama.processor", state_class=None,
-            icon="mdi:chip"), []),
+            icon="mdi:chip"), [not_none("ollama.processor")]),
 
     ("sensor", "jetson_context", "Kontextfönster", DEV_JETSON,
      sensor("value_json.ollama.ctx", state_class=None,
-            icon="mdi:text-box-outline"), []),
+            icon="mdi:text-box-outline"), [not_none("ollama.ctx")]),
 ]
 
 def discovery_topic(component, object_id):
@@ -334,8 +336,21 @@ def build_config(component, object_id, name, device, extra, guards):
 #  DATA
 # ============================
 
-def fetch_data():
-    with urllib.request.urlopen(DATA_URL, timeout=HTTP_TIMEOUT) as resp:
+def fetch_data(mqtt_connected=False):
+    """Read /data, identifying ourselves on the way past.
+
+    The controller has no other way to know this process exists, so the poll it
+    already makes doubles as a heartbeat. Reporting the MQTT state too is what
+    lets the dashboard distinguish a bridge that is merely running from one that
+    is actually delivering to Home Assistant.
+    """
+    sep = "&" if "?" in DATA_URL else "?"
+    url = DATA_URL + sep + urllib.parse.urlencode({
+        "client": "ha_bridge",
+        "mqtt": "1" if mqtt_connected else "0",
+    })
+
+    with urllib.request.urlopen(url, timeout=HTTP_TIMEOUT) as resp:
         if resp.status != 200:
             raise IOError("bad status %s" % resp.status)
         return json.loads(resp.read().decode("utf-8"))
@@ -420,7 +435,9 @@ class Bridge:
     def __init__(self):
         self.client = new_mqtt_client()
         self.client.on_connect = self.on_connect
+        self.client.on_disconnect = self.on_disconnect
         self.client.on_message = self.on_message
+        self.connected = False
         self.client.will_set(STATUS_TOPIC, "offline", retain=True)
         if MQTT_USER:
             self.client.username_pw_set(MQTT_USER, MQTT_PASS)
@@ -435,6 +452,7 @@ class Bridge:
             return
 
         log.info("connected to %s:%s", MQTT_HOST, MQTT_PORT)
+        self.connected = True
         client.publish(STATUS_TOPIC, "online", retain=True)
         self.publish_discovery()
 
@@ -442,6 +460,13 @@ class Bridge:
             client.subscribe(topic)
 
         self.wake.set()   # publish a state payload immediately
+
+    def on_disconnect(self, client, userdata, rc, *args):
+        # paho 2.x passes extra arguments here; *args keeps one handler working
+        # against both callback generations.
+        self.connected = False
+        if rc != 0:
+            log.warning("MQTT connection lost (code %s), paho will retry", rc)
 
     def on_message(self, client, userdata, msg):
         payload = msg.payload.decode("utf-8", errors="replace")
@@ -466,7 +491,7 @@ class Bridge:
 
     def publish_state(self):
         try:
-            data = round_floats(fetch_data())
+            data = round_floats(fetch_data(self.connected))
         except Exception as e:
             log.warning("could not read %s: %s", DATA_URL, e)
             return

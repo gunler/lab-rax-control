@@ -207,11 +207,46 @@
     overflow: hidden;
   }
 
-  .model-name {
-    font-size: 18px;
-    color: var(--fg-bright);
-    word-break: break-all;
+  /* ---------------- LOADED MODELS TABLE ---------------- */
+  /* The table is the one thing here that cannot always fit a phone, so it
+     scrolls inside its own panel rather than pushing the page sideways. */
+  .table-scroll { overflow-x: auto; }
+
+  table.models {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 13px;
+    white-space: nowrap;
   }
+  table.models th {
+    text-align: right;
+    font-weight: normal;
+    color: var(--fg-dim);
+    letter-spacing: 0.1em;
+    font-size: 11px;
+    padding: 0 0 6px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  table.models td {
+    text-align: right;
+    padding: 5px 0 0 18px;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  table.models th:first-child,
+  table.models td:first-child {
+    text-align: left;
+    padding-left: 0;
+    color: var(--fg-bright);
+  }
+  table.models td.empty {
+    text-align: left;
+    color: var(--fg-dim);
+    padding-top: 8px;
+  }
+  table.models td.na { color: var(--fg-dim); }
+  table.models td.warn { color: var(--amber); }
 
   .na { color: var(--fg-dim); }
 
@@ -325,14 +360,27 @@
       </div>
 
       <div class="panel">
-        <span class="panel-title">─ MODEL ─</span>
-        <div class="model-name" id="modelName">–</div>
-        <div class="row" style="margin-top:10px;"><span class="k">processor</span><span class="v" id="ollamaProc">–</span></div>
-        <div class="row"><span class="k">context window</span><span class="v" id="ollamaCtx">–</span></div>
-        <div class="row"><span class="k">ollama ps</span><span class="v" id="ollamaModel">–</span></div>
+        <span class="panel-title">─ STATUS ─</span>
         <div class="row"><span class="k">link</span><span class="v" id="jetsonLink">–</span></div>
         <div class="row"><span class="k">jetson ip</span><span class="v" id="jetsonIp">–</span></div>
         <div class="row"><span class="k">pi ip</span><span class="v" id="piIp">–</span></div>
+        <div class="row"><span class="k">data source</span><span class="v" id="tempSource">–</span></div>
+        <div class="row"><span class="k">ha bridge</span><span class="v" id="bridgeStatus">–</span></div>
+      </div>
+
+      <div class="panel wide">
+        <span class="panel-title">─ LOADED MODELS ─</span>
+        <div class="table-scroll">
+          <table class="models">
+            <thead>
+              <tr>
+                <th>model</th><th>size</th><th>vram</th>
+                <th>placement</th><th>ctx</th><th>expires</th>
+              </tr>
+            </thead>
+            <tbody id="modelsBody"></tbody>
+          </table>
+        </div>
       </div>
 
       <div class="panel">
@@ -345,7 +393,6 @@
         <div class="gauge" id="tSoc0">soc0 –</div>
         <div class="gauge" id="tSoc1">soc1 –</div>
         <div class="gauge" id="tSoc2">soc2 –</div>
-        <div class="row" style="margin-top:8px;"><span class="k">source</span><span class="v" id="tempSource">–</span></div>
       </div>
 
       <div class="panel">
@@ -463,9 +510,8 @@
     statusWord: el('statusWord'),
     tpsVal: el('tpsVal'), spark: el('spark'),
     tokensVal: el('tokensVal'), promptVal: el('promptVal'),
-    modelName: el('modelName'), ollamaCtx: el('ollamaCtx'), ollamaModel: el('ollamaModel'),
-    ollamaProc: el('ollamaProc'),
     jetsonLink: el('jetsonLink'), jetsonIp: el('jetsonIp'), piIp: el('piIp'),
+    bridgeStatus: el('bridgeStatus'), modelsBody: el('modelsBody'),
     tPi: el('tPi'), tCpu: el('tCpu'), tGpu: el('tGpu'), tNvme: el('tNvme'),
     tSoc0: el('tSoc0'), tSoc1: el('tSoc1'), tSoc2: el('tSoc2'),
     tempSource: el('tempSource'),
@@ -553,6 +599,66 @@
     return Math.round(mb) + ' MB';
   }
 
+  // Ollama reports model sizes in decimal units, so 5322246714 reads as
+  // "5.3 GB" here exactly as it does in `ollama ps`.
+  function fmtBytes(n) {
+    if (n == null) return null;
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+    return (i === 0 ? n : n.toFixed(1)) + ' ' + units[i];
+  }
+
+  function fmtExpires(seconds) {
+    if (seconds == null) return null;
+    // keep_alive=-1 parks the expiry centuries out; don't print the countdown.
+    if (seconds > 1e8) return 'forever';
+    const s = Math.max(0, Math.round(seconds));
+    if (s < 60) return s + 's';
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + 'm' + String(s % 60).padStart(2, '0') + 's';
+    return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm';
+  }
+
+  function cell(text, cls) {
+    const td = document.createElement('td');
+    td.textContent = text == null ? '–' : text;
+    if (text == null) td.className = 'na';
+    else if (cls) td.className = cls;
+    return td;
+  }
+
+  function renderModels(models) {
+    const body = els.modelsBody;
+    body.textContent = '';
+
+    if (!models || !models.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'empty';
+      td.textContent = 'no models loaded';
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+
+    models.forEach(function (m) {
+      const tr = document.createElement('tr');
+      // size_text and expires_text are what the SSH fallback provides: the CLI
+      // prints them already formatted and has no VRAM column at all.
+      const placement = m.processor || null;
+      tr.appendChild(cell(m.name));
+      tr.appendChild(cell(fmtBytes(m.size) || m.size_text || null));
+      tr.appendChild(cell(fmtBytes(m.size_vram)));
+      tr.appendChild(cell(placement,
+                          placement && placement.includes('CPU') ? 'warn' : null));
+      tr.appendChild(cell(m.context_length == null ? null : String(m.context_length)));
+      tr.appendChild(cell(fmtExpires(m.expires_in_s) || m.expires_text || null));
+      body.appendChild(tr);
+    });
+  }
+
   function setDot(dot, text, ok, label) {
     dot.className = 'dot ' + (ok ? 'online' : 'offline');
     text.textContent = label;
@@ -603,18 +709,7 @@
     }
     els.spark.textContent = sparkWrapped(tpsHistory);
 
-    /* --- MODEL --- */
-    const ollama = d.ollama || {};
-    els.modelName.textContent = (otop && otop.model) ? otop.model : (ollama.model || '–');
-    // "100% GPU" is what you want. Anything mentioning CPU means the model did
-    // not fit in GPU memory and part of it is running far slower - amber, since
-    // it still works, it is just costing you.
-    const processor = ollama.processor || '–';
-    els.ollamaProc.textContent = processor;
-    els.ollamaProc.style.color = processor.includes('CPU') ? 'var(--amber)' : '';
-
-    els.ollamaCtx.textContent = ollama.ctx || '–';
-    els.ollamaModel.textContent = ollama.model || '–';
+    /* --- STATUS --- */
     // Running on the fallback path is not an error, but it is worth noticing -
     // amber rather than red, since everything still works.
     if (!jetson.link) {
@@ -626,15 +721,6 @@
     }
     els.jetsonIp.textContent = jetson.ip || '–';
     els.piIp.textContent = pi.ip || '–';
-
-    /* --- TEMPERATURES --- */
-    els.tPi.innerHTML = tempBar('pi', pi.temp);
-    els.tCpu.innerHTML = tempBar('cpu', jetson.cpu);
-    els.tGpu.innerHTML = tempBar('gpu', jetson.gpu);
-    els.tNvme.innerHTML = tempBar('nvme', jetson.nvme);
-    els.tSoc0.innerHTML = tempBar('soc0', jetson.soc0);
-    els.tSoc1.innerHTML = tempBar('soc1', jetson.soc1);
-    els.tSoc2.innerHTML = tempBar('soc2', jetson.soc2);
 
     // 'stats' is the fast path via oled_proxy; 'ssh' means that feed went away
     // and the poller took over. Working, but worth noticing - hence amber.
@@ -648,6 +734,31 @@
       els.tempSource.textContent = '–';
       els.tempSource.style.color = '';
     }
+
+    // The bridge is a separate process, so "running" and "reaching the broker"
+    // are different questions and both are worth answering.
+    const bridge = d.bridge || {};
+    if (!bridge.online) {
+      els.bridgeStatus.textContent = 'offline';
+      els.bridgeStatus.style.color = 'var(--fg-dim)';
+    } else if (bridge.mqtt) {
+      els.bridgeStatus.textContent = 'online · mqtt ok';
+      els.bridgeStatus.style.color = '';
+    } else {
+      els.bridgeStatus.textContent = 'online · no mqtt';
+      els.bridgeStatus.style.color = 'var(--amber)';
+    }
+
+    renderModels(d.models);
+
+    /* --- TEMPERATURES --- */
+    els.tPi.innerHTML = tempBar('pi', pi.temp);
+    els.tCpu.innerHTML = tempBar('cpu', jetson.cpu);
+    els.tGpu.innerHTML = tempBar('gpu', jetson.gpu);
+    els.tNvme.innerHTML = tempBar('nvme', jetson.nvme);
+    els.tSoc0.innerHTML = tempBar('soc0', jetson.soc0);
+    els.tSoc1.innerHTML = tempBar('soc1', jetson.soc1);
+    els.tSoc2.innerHTML = tempBar('soc2', jetson.soc2);
 
     /* --- LOAD ---
        tegrastats over SSH is the primary source; the otop feed is the

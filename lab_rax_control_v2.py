@@ -23,7 +23,7 @@ import time
 import urllib.request
 
 import RPi.GPIO as IO
-from flask import Flask, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
 
 # ============================
 #  CONFIG
@@ -111,9 +111,11 @@ STATE = {
     "swap_cached_mb": None,
     "source": None,           # "stats" or "ssh" - where the readings came from
     "source_ts": 0.0,
-    "ollama_model": "Unknown",
-    "ollama_ctx": "-",
-    "ollama_processor": "-",
+    "models": [],             # loaded Ollama models, from /stats or `ollama ps`
+    "models_ts": 0.0,
+    "models_source": None,
+    "bridge_seen": 0.0,       # last time ha_bridge.py identified itself on /data
+    "bridge_mqtt": False,
     "otop": None,             # raw /stats payload from oled_proxy, or None
     "fan_duty": 0,
     "control_temp": None,
@@ -151,6 +153,13 @@ def clear_jetson_state():
 
 def stats_readings_fresh():
     source, ts = state_get("source", "source_ts")
+    return source == "stats" and (time.time() - ts) < STATS_FRESH_SECONDS
+
+def stats_models_fresh():
+    """Tracked separately from the sensor readings: an older oled_proxy serves
+    temperatures but no model list, and the SSH poller must keep covering that.
+    """
+    source, ts = state_get("models_source", "models_ts")
     return source == "stats" and (time.time() - ts) < STATS_FRESH_SECONDS
 
 # ============================
@@ -449,7 +458,7 @@ def poll_jetson():
 OLLAMA_PS_HEADERS = ("NAME", "ID", "SIZE", "PROCESSOR", "CONTEXT", "UNTIL")
 
 def parse_ollama_ps(text):
-    """Split `ollama ps` output by the column offsets in its header row.
+    """Split every `ollama ps` row by the column offsets in its header.
 
     Splitting on whitespace does not survive this table: SIZE is "10 GB",
     PROCESSOR is "100% GPU" or "48%/52% CPU/GPU", and UNTIL is a whole phrase.
@@ -459,19 +468,41 @@ def parse_ollama_ps(text):
     """
     lines = [l for l in text.splitlines() if l.strip()]
     if len(lines) < 2:
-        return {}
+        return []
 
-    header, row = lines[0], lines[1]
+    header = lines[0]
     found = sorted((header.find(h), h) for h in OLLAMA_PS_HEADERS
                    if header.find(h) >= 0)
     if not found:
-        return {}
+        return []
 
-    out = {}
-    for i, (start, name) in enumerate(found):
-        end = found[i + 1][0] if i + 1 < len(found) else len(row)
-        out[name.lower()] = row[start:end].strip()
-    return out
+    rows = []
+    for row in lines[1:]:
+        entry = {}
+        for i, (start, name) in enumerate(found):
+            end = found[i + 1][0] if i + 1 < len(found) else len(row)
+            entry[name.lower()] = row[start:end].strip()
+        if entry.get("name"):
+            rows.append(entry)
+    return rows
+
+def models_from_ps(rows):
+    """Shape `ollama ps` rows like the /stats entries.
+
+    The CLI has no VRAM column and prints an already-formatted size, so those
+    come back as None and a string respectively - the table renders them as
+    given and leaves vram blank, which is the honest thing to show.
+    """
+    return [{
+        "name": r.get("name"),
+        "size_text": r.get("size"),
+        "size": None,
+        "size_vram": None,
+        "processor": r.get("processor") or "-",
+        "context_length": r.get("context"),
+        "expires_text": r.get("until"),
+        "expires_in_s": None,
+    } for r in rows]
 
 def poll_ollama():
     while True:
@@ -479,17 +510,20 @@ def poll_ollama():
         online = state_get("jetson_online")[0]
 
         if not (enabled and online):
-            state_set(ollama_model="OFF", ollama_ctx="-", ollama_processor="-")
+            state_set(models=[], models_ts=0.0)
             time.sleep(OLLAMA_INTERVAL)
             continue
 
-        row = parse_ollama_ps(ssh("ollama ps"))
+        # /stats carries the same information, straight from /api/ps and with a
+        # VRAM figure the CLI does not print. While that is arriving there is no
+        # reason to open an SSH session for a worse copy of it.
+        if stats_models_fresh():
+            time.sleep(OLLAMA_INTERVAL)
+            continue
 
-        state_set(
-            ollama_model=row.get("name") or "No model running",
-            ollama_ctx=row.get("context") or "-",
-            ollama_processor=row.get("processor") or "-",
-        )
+        rows = parse_ollama_ps(ssh("ollama ps"))
+        state_set(models=models_from_ps(rows), models_ts=time.time(),
+                  models_source="ssh")
         time.sleep(OLLAMA_INTERVAL)
 
 # ============================
@@ -532,6 +566,12 @@ def adopt_stats_readings(data):
     """
     if not data:
         return
+
+    # Adopted independently of the sensor readings below - the two arrive from
+    # the same payload but a proxy version could carry one without the other.
+    models = data.get("models")
+    if isinstance(models, list):
+        state_set(models=models, models_ts=time.time(), models_source="stats")
 
     sys_stats = data.get("system") or {}
     temps = sys_stats.get("temps_c")
@@ -630,8 +670,18 @@ app = Flask(__name__)
 def index():
     return render_template("index.html")
 
+# The bridge polls /data every 10s anyway, so it identifies itself on the way
+# past rather than needing an endpoint of its own. It also reports whether its
+# MQTT session is up, which is the difference between "the process is running"
+# and "the Home Assistant integration is actually working".
+BRIDGE_TIMEOUT = 30.0
+
 @app.route("/data")
 def data():
+    if request.args.get("client") == "ha_bridge":
+        state_set(bridge_seen=time.time(),
+                  bridge_mqtt=request.args.get("mqtt") == "1")
+
     with STATE_LOCK:
         s = dict(STATE)
     auto_mode, manual_duty, auto_sensor, jetson_enabled = settings_get(
@@ -663,10 +713,21 @@ def data():
             "swap_cached_mb": s["swap_cached_mb"],
             "source": s["source"],
         },
+        # The full list drives the dashboard's table; the summary keeps the
+        # existing Home Assistant sensors reading a stable shape.
+        "models": s["models"],
+        "models_source": s["models_source"],
+        # The name stays readable text so "No model running" shows up as a
+        # reading; the derived figures go null so their sensors report
+        # unavailable rather than inventing a context window out of nothing.
         "ollama": {
-            "model": s["ollama_model"],
-            "ctx": s["ollama_ctx"],
-            "processor": s["ollama_processor"],
+            "model": (s["models"][0]["name"] if s["models"] else "No model running"),
+            "ctx": (s["models"][0].get("context_length") if s["models"] else None),
+            "processor": (s["models"][0].get("processor") if s["models"] else None),
+        },
+        "bridge": {
+            "online": (time.time() - s["bridge_seen"]) < BRIDGE_TIMEOUT,
+            "mqtt": s["bridge_mqtt"],
         },
         "otop": s["otop"],
         "fan": {

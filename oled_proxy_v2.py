@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import glob
+import math
 import os
 import shutil
 import socket
@@ -12,6 +13,7 @@ import requests
 import psutil
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from PIL import Image, ImageFont
@@ -45,6 +47,56 @@ def pretty_model_name(name):
         return "None"
     return re.sub(r":latest$", "", name)
 
+# ---------------- /api/ps DERIVED FIELDS ----------------
+# The PROCESSOR column is not a field in the API response - the CLI computes it
+# from size and size_vram. This reproduces ollama's own arithmetic (cmd/cmd.go)
+# so the dashboard says exactly what `ollama ps` would say, rather than
+# something close but occasionally a percentage point off.
+def processor_label(size, vram):
+    if not vram:
+        return "100% CPU"
+    if vram == size:
+        return "100% GPU"
+    if not size or vram > size:
+        return "Unknown"          # vram accounting can exceed the model size
+
+    # Go's math.Round goes half away from zero; Python's round() goes to even,
+    # so floor(x + 0.5) is what actually matches.
+    cpu_pct = int(math.floor((size - vram) / size * 100 + 0.5))
+    return "%d%%/%d%% CPU/GPU" % (cpu_pct, 100 - cpu_pct)
+
+def expires_in_seconds(raw):
+    """Seconds until a model unloads, computed here where the clock matches.
+
+    Doing this on the Pi instead would make the countdown wrong by whatever the
+    two machines' clocks disagree by.
+    """
+    if not raw:
+        return None
+    try:
+        # ollama emits RFC3339 with nanoseconds; fromisoformat only takes up to
+        # microseconds before Python 3.11, so trim rather than assume a version.
+        trimmed = re.sub(r"(\.\d{6})\d+", r"\1", raw).replace("Z", "+00:00")
+        return max(0.0, datetime.fromisoformat(trimmed).timestamp() - time.time())
+    except (ValueError, TypeError):
+        return None
+
+def model_entry(m):
+    size = m.get("size") or 0
+    vram = m.get("size_vram") or 0
+    details = m.get("details") or {}
+
+    return {
+        "name": m.get("name") or m.get("model") or "?",
+        "size": size,
+        "size_vram": vram,
+        "processor": processor_label(size, vram),
+        "context_length": m.get("context_length"),
+        "expires_in_s": expires_in_seconds(m.get("expires_at")),
+        "quantization": details.get("quantization_level"),
+        "parameter_size": details.get("parameter_size"),
+    }
+
 # ---------------- FULL OTOP-LIKE STATE ----------------
 @dataclass
 class RequestStats:
@@ -66,6 +118,9 @@ STATE = {
     "current": None,
     "model_name": "None",
     "ip": "...",
+    # Everything /api/ps returns about the loaded models, not just the name.
+    # Replaced wholesale by the poller so readers never see a partial list.
+    "models": [],
 }
 STATE_LOCK = threading.Lock()
 _next_id = 1
@@ -90,19 +145,18 @@ def safe_json(line):
     except Exception:
         return None
 
-# ---------------- MODEL NAME POLLER ----------------
+# ---------------- LOADED MODEL POLLER ----------------
 def poll_model_name():
     while True:
         try:
             r = requests.get("http://127.0.0.1:11434/api/ps", timeout=1)
-            data = r.json()
-            models = data.get("models", [])
-            if models:
-                name = models[0].get("name", "None")
-                STATE["model_name"] = pretty_model_name(name)
-            else:
-                STATE["model_name"] = "None"
+            models = (r.json() or {}).get("models") or []
+
+            STATE["models"] = [model_entry(m) for m in models]
+            STATE["model_name"] = (pretty_model_name(models[0].get("name"))
+                                   if models else "None")
         except Exception:
+            STATE["models"] = []
             STATE["model_name"] = "None"
 
         time.sleep(1)
@@ -354,6 +408,7 @@ class StatsHandler(BaseHTTPRequestHandler):
 
         self._send_json({
             "model": model,
+            "models": list(STATE["models"]),
             "ip": ip,
             "status": status,
             "tokens": tokens,
