@@ -26,6 +26,14 @@ import urllib.request
 
 import paho.mqtt.client as mqtt
 
+# paho-mqtt 2.0 refuses to construct a Client without being told which callback
+# generation you wrote against, and changed the callback signatures for the new
+# one. Debian ships 1.6.1, a pip/venv install gets 2.x - asking for VERSION1
+# explicitly keeps the callbacks below correct on both.
+def new_mqtt_client():
+    api = getattr(mqtt, "CallbackAPIVersion", None)
+    return mqtt.Client(api.VERSION1) if api else mqtt.Client()
+
 # ============================
 #  CONFIG
 # ============================
@@ -399,7 +407,7 @@ COMMAND_TOPICS = (
 
 class Bridge:
     def __init__(self):
-        self.client = mqtt.Client()
+        self.client = new_mqtt_client()
         self.client.on_connect = self.on_connect
         self.client.on_message = self.on_message
         self.client.will_set(STATUS_TOPIC, "offline", retain=True)

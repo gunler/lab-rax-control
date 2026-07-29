@@ -121,7 +121,7 @@ Ollama process figures, and fan control.
 
 ### Dependencies
 
-Pi:
+Pi (add `python3-paho-mqtt` if you want the Home Assistant bridge):
 
 ```bash
 sudo apt install python3-flask python3-rpi.gpio
@@ -243,9 +243,18 @@ so the two interfaces cannot disagree.
 
 ### Setup
 
+Raspberry Pi OS Bookworm and newer mark the system Python as externally managed
+(PEP 668), so `pip3 install` is refused. Use the packaged version, which is also
+how flask and RPi.GPIO are installed here:
+
 ```bash
-pip3 install paho-mqtt
+sudo apt install python3-paho-mqtt
 ```
+
+Bookworm ships paho-mqtt 1.6.1. The bridge also works with 2.x if you would
+rather use a virtualenv — it asks for the v1 callback generation explicitly,
+which 2.0 requires. With a venv, point the service unit's `ExecStart` at
+`path/to/venv/bin/python`.
 
 Copy `ha_bridge.conf.example` to `~/.config/labrax/ha_bridge.conf` and fill in
 your broker details, or supply them as `LABRAX_*` environment variables, which
