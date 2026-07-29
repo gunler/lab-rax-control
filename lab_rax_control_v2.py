@@ -113,6 +113,7 @@ STATE = {
     "source_ts": 0.0,
     "ollama_model": "Unknown",
     "ollama_ctx": "-",
+    "ollama_processor": "-",
     "otop": None,             # raw /stats payload from oled_proxy, or None
     "fan_duty": 0,
     "control_temp": None,
@@ -445,27 +446,50 @@ def poll_jetson():
 #  OLLAMA STATUS (ollama ps over SSH)
 # ============================
 
+OLLAMA_PS_HEADERS = ("NAME", "ID", "SIZE", "PROCESSOR", "CONTEXT", "UNTIL")
+
+def parse_ollama_ps(text):
+    """Split `ollama ps` output by the column offsets in its header row.
+
+    Splitting on whitespace does not survive this table: SIZE is "10 GB",
+    PROCESSOR is "100% GPU" or "48%/52% CPU/GPU", and UNTIL is a whole phrase.
+    Taking the offsets from the header also means a column that a given Ollama
+    version does not emit simply comes back missing rather than shifting every
+    later field one to the left.
+    """
+    lines = [l for l in text.splitlines() if l.strip()]
+    if len(lines) < 2:
+        return {}
+
+    header, row = lines[0], lines[1]
+    found = sorted((header.find(h), h) for h in OLLAMA_PS_HEADERS
+                   if header.find(h) >= 0)
+    if not found:
+        return {}
+
+    out = {}
+    for i, (start, name) in enumerate(found):
+        end = found[i + 1][0] if i + 1 < len(found) else len(row)
+        out[name.lower()] = row[start:end].strip()
+    return out
+
 def poll_ollama():
     while True:
         enabled = settings_get("jetson_enabled")[0]
         online = state_get("jetson_online")[0]
 
         if not (enabled and online):
-            state_set(ollama_model="OFF", ollama_ctx="-")
+            state_set(ollama_model="OFF", ollama_ctx="-", ollama_processor="-")
             time.sleep(OLLAMA_INTERVAL)
             continue
 
-        out = ssh("ollama ps")
-        lines = out.splitlines()
+        row = parse_ollama_ps(ssh("ollama ps"))
 
-        if len(lines) < 2:
-            model, ctx = "No model running", "-"
-        else:
-            parts = lines[1].split()
-            model = parts[0] if parts else "No model running"
-            ctx = next((p for p in parts if p.isdigit()), "-")
-
-        state_set(ollama_model=model, ollama_ctx=ctx)
+        state_set(
+            ollama_model=row.get("name") or "No model running",
+            ollama_ctx=row.get("context") or "-",
+            ollama_processor=row.get("processor") or "-",
+        )
         time.sleep(OLLAMA_INTERVAL)
 
 # ============================
@@ -642,6 +666,7 @@ def data():
         "ollama": {
             "model": s["ollama_model"],
             "ctx": s["ollama_ctx"],
+            "processor": s["ollama_processor"],
         },
         "otop": s["otop"],
         "fan": {

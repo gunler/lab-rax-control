@@ -300,6 +300,17 @@ ENTITIES = [
     ("sensor", "jetson_status", "Ollama-status", DEV_JETSON,
      sensor("value_json.otop.status", state_class=None, icon="mdi:cog-play"),
      [not_none("otop.status", parent="otop")]),
+
+    # From `ollama ps` over SSH rather than the stats feed. "100% GPU" is the
+    # healthy answer; anything naming CPU means the model spilled out of GPU
+    # memory, which is worth being able to alert on.
+    ("sensor", "jetson_processor", "Processor", DEV_JETSON,
+     sensor("value_json.ollama.processor", state_class=None,
+            icon="mdi:chip"), []),
+
+    ("sensor", "jetson_context", "Kontextfönster", DEV_JETSON,
+     sensor("value_json.ollama.ctx", state_class=None,
+            icon="mdi:text-box-outline"), []),
 ]
 
 def discovery_topic(component, object_id):

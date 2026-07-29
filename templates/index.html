@@ -327,7 +327,8 @@
       <div class="panel">
         <span class="panel-title">─ MODEL ─</span>
         <div class="model-name" id="modelName">–</div>
-        <div class="row" style="margin-top:10px;"><span class="k">context window</span><span class="v" id="ollamaCtx">–</span></div>
+        <div class="row" style="margin-top:10px;"><span class="k">processor</span><span class="v" id="ollamaProc">–</span></div>
+        <div class="row"><span class="k">context window</span><span class="v" id="ollamaCtx">–</span></div>
         <div class="row"><span class="k">ollama ps</span><span class="v" id="ollamaModel">–</span></div>
         <div class="row"><span class="k">link</span><span class="v" id="jetsonLink">–</span></div>
         <div class="row"><span class="k">jetson ip</span><span class="v" id="jetsonIp">–</span></div>
@@ -463,6 +464,7 @@
     tpsVal: el('tpsVal'), spark: el('spark'),
     tokensVal: el('tokensVal'), promptVal: el('promptVal'),
     modelName: el('modelName'), ollamaCtx: el('ollamaCtx'), ollamaModel: el('ollamaModel'),
+    ollamaProc: el('ollamaProc'),
     jetsonLink: el('jetsonLink'), jetsonIp: el('jetsonIp'), piIp: el('piIp'),
     tPi: el('tPi'), tCpu: el('tCpu'), tGpu: el('tGpu'), tNvme: el('tNvme'),
     tSoc0: el('tSoc0'), tSoc1: el('tSoc1'), tSoc2: el('tSoc2'),
@@ -604,6 +606,13 @@
     /* --- MODEL --- */
     const ollama = d.ollama || {};
     els.modelName.textContent = (otop && otop.model) ? otop.model : (ollama.model || '–');
+    // "100% GPU" is what you want. Anything mentioning CPU means the model did
+    // not fit in GPU memory and part of it is running far slower - amber, since
+    // it still works, it is just costing you.
+    const processor = ollama.processor || '–';
+    els.ollamaProc.textContent = processor;
+    els.ollamaProc.style.color = processor.includes('CPU') ? 'var(--amber)' : '';
+
     els.ollamaCtx.textContent = ollama.ctx || '–';
     els.ollamaModel.textContent = ollama.model || '–';
     // Running on the fallback path is not an error, but it is worth noticing -
