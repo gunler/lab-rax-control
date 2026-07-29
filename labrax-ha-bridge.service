@@ -9,23 +9,29 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=rax
-WorkingDirectory=/home/rax
-ExecStart=/usr/bin/python3 /home/rax/ha_bridge.py
+WorkingDirectory=/home/ha_labrax
+ExecStart=/usr/bin/python3 /home/ha_labrax/ha_bridge.py
 
-# Keep the MQTT password out of the unit file and out of `systemctl show`.
-# Create it root-owned and chmod 600:
+# Two places are searched for the config, and the working directory is one of
+# them - so /home/ha_labrax/ha_bridge.conf is picked up without any further
+# setup. EnvironmentFile is the alternative when you would rather keep the
+# password out of the home directory entirely; create it root-owned, 0600:
 #   sudo install -m 600 -o root -g root /dev/null /etc/labrax-ha-bridge.env
+# The leading '-' means the service still starts if that file does not exist.
 EnvironmentFile=-/etc/labrax-ha-bridge.env
 
 Restart=always
 RestartSec=10
 
-# Nothing here needs write access outside its own runtime directory.
+# The bridge only reads: config in, MQTT and the journal out. Nothing it does
+# needs to write to disk, so give it nothing.
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
 
 [Install]
 WantedBy=multi-user.target
