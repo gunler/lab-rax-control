@@ -9,11 +9,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=rax
-WorkingDirectory=/home/ha_labrax
-ExecStart=/usr/bin/python3 /home/ha_labrax/ha_bridge.py
+WorkingDirectory=/home/rax/ha_labrax
+ExecStart=/usr/bin/python3 /home/rax/ha_labrax/ha_bridge.py
 
 # Two places are searched for the config, and the working directory is one of
-# them - so /home/ha_labrax/ha_bridge.conf is picked up without any further
+# them - so /home/rax/ha_labrax/ha_bridge.conf is picked up without any further
 # setup. EnvironmentFile is the alternative when you would rather keep the
 # password out of the home directory entirely; create it root-owned, 0600:
 #   sudo install -m 600 -o root -g root /dev/null /etc/labrax-ha-bridge.env
