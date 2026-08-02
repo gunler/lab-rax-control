@@ -12,3 +12,7 @@ ha_bridge.conf
 lab_rax_control.py
 oled_proxy.py
 /index.html
+
+# Benchmark run log. Written next to the script on the pi; machine-local data,
+# not configuration.
+bench_history.json
