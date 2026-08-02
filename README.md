@@ -8,6 +8,8 @@ The design goal is that the fan controller keeps working when things break.
 Every data path has a fallback, and the dashboard shows in amber which one is
 currently carrying the load.
 
+![The dashboard tab](docs/dashboard.png)
+
 ---
 
 ## Topology
@@ -129,6 +131,8 @@ below.
 
 **DESKBUDDY.** The face's display mode and every threshold it reacts to. See
 below.
+
+![The Deskbuddy tab](docs/deskbuddy.png)
 
 **BENCHMARK.** See below.
 
@@ -358,6 +362,12 @@ draw it — `/stats` publishes the mood either way, and switching back to a mode
 that shows the face must not land on one that stopped updating minutes ago.
 `/stats` also reports which screen was drawn last, under `face.screen`, so the
 tab can state what the panel is showing rather than re-deriving it.
+
+![Every expression the face can wear](docs/faces.png)
+
+Each of those is a few numbers — a height, a corner radius, a gaze offset —
+rather than a stored bitmap, which is why a mood change eases rather than cuts.
+`docs/face_preview.gif` is the same set animated, at the real frame rate.
 
 | Mood | Signal |
 |---|---|
@@ -784,9 +794,20 @@ and none of them needs luma, RPi.GPIO or flask. `mock_pi.py` serves
 only way to click through the page without a rack; `.claude/launch.json` starts
 it, and is itself untracked with the rest of `.claude/`.
 
-`face_preview.gif` is untracked: it is generated output, reproducible by running
-`preview_face.py`. So is `face_config.json`, which the proxy writes on the
-Jetson — machine-local state, like `bench_history.json`.
+`docs/` holds the images this README embeds, and they are tracked even though
+two of them are generated. `faces.png` and `face_preview.gif` come out of
+`preview_face.py` and are deterministic — same seed, same settle times, same
+pixels — so regenerating them produces no diff unless the face itself changed,
+which is exactly when the README should change too. `dashboard.png` and
+`deskbuddy.png` are screenshots of the running rack, so they do go stale;
+retake them with headless Chrome or Edge against the Pi:
+
+```bash
+msedge --headless=new --virtual-time-budget=6000 --window-size=1180,1560 --screenshot=docs/dashboard.png http://192.168.10.16:5000/
+```
+
+`face_config.json` is untracked, machine-local state written by the proxy on
+the Jetson, like `bench_history.json`.
 
 `bench_history.json` is untracked — it is machine-local data written by the app,
 not configuration.
