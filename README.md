@@ -21,7 +21,7 @@ flowchart LR
     end
 
     subgraph JET["Jetson Orin"]
-        PROXY["oled_proxy_v2.py"]
+        PROXY["oled_proxy_v3.py"]
         OLLAMA["Ollama :11434"]
         OLED["SH1106 OLED"]
         PROXY --> OLED
@@ -45,16 +45,20 @@ flowchart LR
 |---|---|---|
 | `lab_rax_control_v3.py` | Raspberry Pi 3 | Fan regulation, dashboard and benchmark on port 5000 |
 | `templates/index_v3.html` | Raspberry Pi 3 | The dashboard itself — must sit in `templates/` beside the script |
-| `oled_proxy_v2.py` | Jetson Orin | OLED display, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
+| `oled_proxy_v3.py` | Jetson Orin | OLED display, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
+| `oled_face.py` | Jetson Orin | The idle face drawn on the OLED. Imported by the proxy; deployed under its own name |
 | `ha_bridge.py` | Raspberry Pi 3 | Optional. Republishes `/data` to Home Assistant over MQTT |
 
 `lab_rax_control_v2.py` and `templates/index.html` are the previous version,
 still tracked and still working. They are the rollback: both machines can run
 either pair, and the v3 files add routes rather than changing the old ones.
 
-`oled_proxy_v2.py` sits in front of Ollama and counts tokens as they stream
+`oled_proxy_v3.py` sits in front of Ollama and counts tokens as they stream
 past, which is where the tokens/sec figures come from. It also keeps one
 `tegrastats` process running and publishes everything it reads.
+
+`lab_rax_control_v2.py`, `templates/index.html` and `oled_proxy_v2.py` are the
+previous versions and the rollback path.
 
 ---
 
@@ -116,17 +120,33 @@ directly.
 Single file, no external dependencies — no CDN, no fonts, nothing to fetch. It
 works on a rack machine with no internet.
 
-Two tabs, `#` and `#bench`, so a reload keeps the view you were on.
+Three tabs, `#`, `#face` and `#bench`, so a reload keeps the view you were on.
 
 **DASHBOARD.** Tokens/sec with a sparkline, model and active link, all
 temperatures as ASCII gauges, Jetson CPU/GPU load with rolling history, unified
 memory and swap, Ollama process figures, fan control, and the restart buttons
 below.
 
+**DESKBUDDY.** The face's display mode and every threshold it reacts to. See
+below.
+
 **BENCHMARK.** See below.
 
-The 1 Hz poll runs on both tabs — the fan controller is the thing that must
+The 1 Hz poll runs on all three tabs — the fan controller is the thing that must
 never go unobserved.
+
+### Unloading a model
+
+`⏏ UNLOAD MODEL` in the OLLAMA PROCESS panel drops whatever `/api/ps` says is
+resident, freeing the unified memory without touching the Ollama service. It is
+a `keep_alive: 0` generate — the same thing `ollama stop` does — sent on the
+direct port rather than through the proxy, so it cannot blank the live token
+counters of a generation in flight.
+
+Ollama serialises work per model, so if something is generating the unload
+queues behind it instead of cutting it off. The button is disabled when nothing
+is loaded, and refused with a `409` while a benchmark is running: a run whose
+model evaporates halfway through is not a measurement of anything.
 
 ### Restarting the services
 
@@ -173,7 +193,7 @@ Pick two downloaded models, run the same prompt through both and compare the
 answers and the numbers side by side.
 
 **Sequential, never concurrent.** Model A runs to completion, then model B.
-This is not a preference: `oled_proxy_v2.py` tracks one request at a time in a
+This is not a preference: `oled_proxy_v3.py` tracks one request at a time in a
 single `STATE["current"]` slot, so two overlapping runs would corrupt the
 tok/s measurement for both.
 
@@ -309,6 +329,155 @@ in progress. Restarting the Pi service does kill it.
 
 ---
 
+## The OLED face
+
+When nothing is generating, the panel stops showing five static lines and shows
+a face instead — blinking, glancing around, yawning, asleep. The idea is the
+ESP32 desk-buddy one (MOchi, playfultechnology's esp32-eyes); what is different
+here is that the proxy already sits on the token stream and on `/api/ps`, so the
+mood is driven by what the machine is genuinely doing rather than by a timer.
+
+| Screen | When |
+|---|---|
+| Dashboard | Loading or generating, and for `GRACE_S` (10 s) after the last activity |
+| Face | Everything else |
+
+The face never interrupts a generation: the dashboard wins whenever a request is
+open. The one exception is a wake, which is allowed to finish first.
+
+That is the `hybrid` mode, and the DESKBUDDY tab can override it:
+
+| `mode` | The OLED shows |
+|---|---|
+| `hybrid` | The table above — face as screensaver, dashboard while Ollama works |
+| `on` | The face, always. The five-line dashboard never appears |
+| `off` | The five-line dashboard, always. The face never appears |
+
+The mood machine keeps running in every mode, including the ones that do not
+draw it — `/stats` publishes the mood either way, and switching back to a mode
+that shows the face must not land on one that stopped updating minutes ago.
+`/stats` also reports which screen was drawn last, under `face.screen`, so the
+tab can state what the panel is showing rather than re-deriving it.
+
+| Mood | Signal |
+|---|---|
+| Neutral | A model is resident and something happened recently |
+| Bored | Quiet for `bored_after_s`, model still resident — heavy lids, looks down |
+| Yawning | Within `yawn_below_s` of unload, repeating every `yawn_every_s` |
+| Asleep | `/api/ps` is empty — breathing, with `z`s rising |
+| Waking | A request opens while asleep — eyes snap open, a startled double-take |
+| Hot | GPU at or over `gpu_hot_c` — a `> <` squint and a sweat drop |
+| Excited | Generating at or above `tps_high` — `^ ^` crescents with a happy jiggle |
+| Straining | Generating at or below `tps_low` — narrowed, inner corners down, trembling |
+
+Heat outranks everything else below sleep: an overheating Jetson is worth more
+than how fast it happens to be going.
+
+**Sleep means the VRAM is actually empty**, not merely that it has been quiet. A
+model still loaded is a machine still ready to answer, and the face says so
+however long the silence has been. That gives a chain worth watching: the model
+nears its unload deadline, the face starts yawning, the model unloads, the face
+falls asleep — and the next request wakes it.
+
+Waking is triggered when the request *opens*, not on the first token, because a
+cold start spends several seconds loading the model into VRAM with nothing
+crossing the proxy. For the same reason, **empty VRAM only counts as sleep when
+nothing is going on**: `/api/ps` stays empty for the whole load, and treating
+that as sleep re-armed the wake every time one finished, which flicked the
+screen between eyes and dashboard about once a second.
+
+After waking, the eyes stay up for `wake_hold_s` so the load has a face on it
+rather than a frozen dashboard. Tokens arriving cut the hold short — once there
+are numbers, the numbers are what you want.
+
+### Thresholds
+
+Settable at runtime from the DESKBUDDY tab, so the values can be tuned against a
+real workload without editing the source and restarting. The tab builds its
+fields from the ranges the proxy reports, prints each one next to its input, and
+shows what a save actually applied — the same thing curl gets:
+
+```bash
+curl http://192.168.10.38:11436/face_config
+```
+
+```bash
+curl -X POST http://192.168.10.38:11436/face_config -H 'Content-Type: application/json' -d '{"tps_high": 40, "bored_after_s": 120}'
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `hybrid` | Which screen wins, before any threshold below gets a say |
+| `grace_s` | 10 | Dashboard lingers this long after the last activity |
+| `wake_hold_s` | 10 | Eyes stay up this long after waking |
+| `bored_after_s` | 60 | Quiet this long, model still resident → bored |
+| `yawn_below_s` | 60 | Start yawning this long before unload |
+| `yawn_every_s` | 10 | And repeat at this interval while below it |
+| `gpu_hot_c` | 70 | GPU temperature that counts as hot |
+| `tps_high` | 25 | At or above this while generating → excited |
+| `tps_low` | 5 | At or below this while generating → straining |
+
+The response echoes the whole config plus `applied` and `rejected`. Unknown
+keys, non-numbers, out-of-range values and unknown modes are refused
+individually rather than failing the request, so one bad field cannot take the
+rest down with it — and nothing invalid ever reaches the render loop. Accepted
+values are written to `face_config.json` next to the script and reloaded at
+startup, mode included.
+
+`FACE_FPS` is deliberately *not* in there: it is a property of the I2C bus, not
+a preference.
+
+The current mood is published too — in `/face_config` and in `/stats` under
+`face.mood` — which is what the DESKBUDDY tab renders, off the 1 Hz `/data`
+poll it already does. The thresholds themselves live only on the Jetson: the Pi
+forwards `/face_config` both ways rather than keeping a copy, because two places
+to update means one of them is eventually wrong.
+
+The eyes are drawn parametrically — a height, a corner radius, a gaze offset —
+rather than blitted from stored frames, so every expression is a few numbers and
+there is nothing to deploy but code. The whole face drifts a few pixels on two
+slow, incommensurate cycles, which is the point of a screensaver on an OLED.
+
+`oled_face.py` imports nothing but PIL, so both development tools run on any
+machine:
+
+```bash
+python preview_face.py
+```
+
+writes `face_preview.gif` — the full sequence, neutral through hot, at the real
+128x64. Tune expressions there rather than on the Jetson.
+
+```bash
+python test_face_states.py
+```
+
+stubs luma and drives the proxy's real `render_frame()` against a synthetic
+clock, checking the mood mapping and the screen switching. The clock is patched
+into `time.time()` rather than passed around, because `RequestStats.live_tps`
+reads it directly — otherwise the TPS moods would test nothing.
+
+```bash
+python test_face_config_http.py
+```
+
+starts the real stats server on a spare port and checks the HTTP contract:
+`/stats` unchanged for the Pi, `/face_config` round-tripping, bad values
+refused.
+
+**Frame rate is measured, not assumed.** A full 128x64 frame is 1 KB and luma
+blits all of it, so the ceiling is the I2C bus rate — which the process cannot
+read or change. The proxy prints what it achieved at startup:
+
+```bash
+journalctl -u oled_proxy -n 20
+```
+
+Look for `OLED: NN.N fps achievable`. If it comes in under 12, drop `FACE_FPS`
+to 10; blinks stay visible down to there.
+
+---
+
 ## Setup
 
 ### Dependencies
@@ -391,8 +560,9 @@ socket read — generous because nothing arrives while a cold model loads or a
 128k prompt is prefilled), `BENCH_HISTORY_MAX`, `BENCH_TEXT_CAP`, and
 `BENCH_HISTORY_PATH`, which `LABRAX_BENCH_HISTORY` overrides.
 
-`oled_proxy_v2.py` has `UPSTREAM`, `LISTEN`, `STATS_PORT` and the path to the
-logo bitmap.
+`oled_proxy_v3.py` has `UPSTREAM`, `LISTEN`, `STATS_PORT`, `FACE_FPS` and the
+path to the logo bitmap. The face thresholds are not constants — they live in
+`FACE_DEFAULTS` and are settable at runtime; see "The OLED face".
 
 ---
 
@@ -404,7 +574,7 @@ Target layout:
 |---|---|---|
 | Pi | `~/fan-ctrl/` | `lab_rax_control_v3.py`, `templates/index_v3.html` |
 | Pi | `~/ha_labrax/` | `ha_bridge.py`, `ha_bridge.conf` |
-| Jetson | `~/` | `oled_proxy.py` (the v2 file, renamed) |
+| Jetson | `~/` | `oled_proxy.py` (the v3 file, renamed) and `oled_face.py` |
 
 ```bash
 scp lab_rax_control_v3.py rax@192.168.10.16:~/fan-ctrl/
@@ -443,13 +613,22 @@ protocol, where `scp -r templates host:~/fan-ctrl/` can nest into
 of merging the way the old implementation did.
 
 ```bash
-scp oled_proxy_v2.py max@192.168.10.38:~/oled_proxy.py
+scp oled_face.py max@192.168.10.38:~/oled_face.py
 ```
+
+```bash
+scp oled_proxy_v3.py max@192.168.10.38:~/oled_proxy.py
+```
+
+**Both files, and `oled_face.py` first.** `oled_proxy_v3.py` imports it at
+module scope, so a proxy copied over without its face module will not start at
+all. `preview_face.py` and `test_face_states.py` are development tools and are
+never deployed.
 
 **Mind the rename.** On the Jetson the file is installed as `oled_proxy.py`,
 which is also the name of the superseded original sitting next to it in this
 directory (untracked — see "Repository contents"). Copying `oled_proxy.py`
-instead of `oled_proxy_v2.py` silently downgrades the Jetson: `/stats` stops
+instead of `oled_proxy_v3.py` silently downgrades the Jetson: `/stats` stops
 carrying `temps_c`, the Pi quietly falls back to its SSH poller, and everything
 keeps working well enough that you would not notice. The `source` row on the
 dashboard reading `ssh (fallback)` is the tell.
@@ -558,9 +737,11 @@ Pi, port 5000:
 | `/set_sensor/<name>` | Which sensor drives AUTO |
 | `/toggle_jetson/<on\|off>` | Stop or resume all Jetson polling |
 | `/restart/<pi\|jetson>` | **POST.** Restart that machine's unit. `409` while a benchmark is running (Jetson), `502` with sshd's stderr on failure |
+| `/face_config` | GET and **POST**. Forwarded verbatim to the Jetson's own `/face_config`; `503` when no link is up |
+| `/ollama/unload` | **POST.** Drop the resident models, or the one named in `{"model": …}`. `409` with nothing loaded or during a benchmark |
 
-Benchmark, same port. These are the only `POST` routes — a prompt does not fit
-in a URL, which is why the fan controls stayed `GET`.
+Benchmark, same port. `POST` throughout — a prompt does not fit in a URL, which
+is why the fan controls stayed `GET`.
 
 | Path | Method | Purpose |
 |---|---|---|
@@ -573,7 +754,14 @@ in a URL, which is why the fan controls stayed `GET`.
 | `/bench/grade` | POST | Record a human `pass`/`fail` on one answer, or `null` to clear |
 | `/bench/history/clear` | POST | Empty the history file |
 
-Jetson: `:11435` is the Ollama proxy, `:11436/stats` is the stats feed.
+Jetson: `:11435` is the Ollama proxy, `:11436` serves the stats feed and the
+face config.
+
+| Endpoint | Method | Purpose |
+|---|---|---|
+| `/stats` | GET | Everything the Pi dashboard reads, plus `face.mood`, `face.screen` and `face.config` |
+| `/face_config` | GET | Current values, defaults, allowed ranges, the mode list and the live mood |
+| `/face_config` | POST | Merge new threshold values or a new `mode`; returns `applied` and `rejected` |
 
 ---
 
@@ -585,7 +773,20 @@ stay untracked on the dev machine as a rollback reference — see `.gitignore`.
 
 `lab_rax_control_v2.py` and `templates/index.html` are tracked, because the v3
 pair supersedes them without replacing them: the fan logic in both is identical,
-so v2 stays deployable as a one-line rollback in the systemd unit.
+so v2 stays deployable as a one-line rollback in the systemd unit. The same goes
+for `oled_proxy_v2.py`: it is the face-less rollback, and it needs no
+`oled_face.py` alongside it.
+
+`preview_face.py`, `test_face_states.py`, `test_face_config_http.py` and
+`mock_pi.py` are tracked but never deployed — all four run on the dev machine
+and none of them needs luma, RPi.GPIO or flask. `mock_pi.py` serves
+`templates/index_v3.html` with fabricated readings on port 8099, which is the
+only way to click through the page without a rack; `.claude/launch.json` starts
+it, and is itself untracked with the rest of `.claude/`.
+
+`face_preview.gif` is untracked: it is generated output, reproducible by running
+`preview_face.py`. So is `face_config.json`, which the proxy writes on the
+Jetson — machine-local state, like `bench_history.json`.
 
 `bench_history.json` is untracked — it is machine-local data written by the app,
 not configuration.

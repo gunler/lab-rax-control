@@ -1479,6 +1479,108 @@ def restart_route(target):
     return "OK"
 
 # ============================
+#  DESKBUDDY (oled_proxy :11436/face_config)
+# ============================
+
+# The face thresholds live on the Jetson, next to the render loop that reads
+# them, and oled_proxy validates every value it is handed. This end is a pass
+# through on purpose: duplicating the ranges here would give two places to
+# update and one of them would eventually be wrong. What the Pi adds is a
+# same-origin route, so the page never has to reach a second host - and does
+# not care which link the Jetson is currently answering on.
+FACE_TIMEOUT = 4.0
+
+def face_config_url(link):
+    return "http://%s:%d/face_config" % (link["ip"], STATS_PORT)
+
+def face_config_call(payload=None):
+    """GET the face config from the Jetson, or POST changes. -> (status, body)."""
+    link = state_get("link")[0]
+    if link is None:
+        return 503, {"error": "jetson offline"}
+
+    req = urllib.request.Request(face_config_url(link))
+    if payload is not None:
+        req.data = json.dumps(payload).encode("utf-8")
+        req.add_header("Content-Type", "application/json")
+
+    try:
+        with urllib.request.urlopen(req, timeout=FACE_TIMEOUT) as resp:
+            return 200, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        return e.code, {"error": http_error_text(e)}
+    except Exception as e:
+        # An oled_proxy too old to have /face_config lands here as a 404 above;
+        # this is the one that is genuinely not answering.
+        return 502, {"error": "oled_proxy svarar inte (%s)" % str(e)[:120]}
+
+@app.route("/face_config", methods=["GET", "POST"])
+def face_config_route():
+    payload = None
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        if not isinstance(payload, dict):
+            return jsonify({"error": "ogiltig json"}), 400
+
+    status, body = face_config_call(payload)
+    return jsonify(body), status
+
+# ============================
+#  OLLAMA UNLOAD
+# ============================
+
+# A generate with keep_alive 0 and no prompt is Ollama's own way of dropping a
+# model - the same thing `ollama stop` does. Sent on the direct port for the
+# reason BENCH_PORTS_META exists: going through the proxy would overwrite the
+# live token counters with this throwaway request.
+#
+# Ollama serialises work per model, so if something is generating right now the
+# unload queues behind it rather than cutting it off. That is also why the
+# timeout is generous: waiting is the normal case, not a fault.
+UNLOAD_TIMEOUT = 60
+
+def unload_model(name):
+    resp, upstream = bench_open("/api/generate",
+                                {"model": name, "keep_alive": 0},
+                                timeout=UNLOAD_TIMEOUT, ports=BENCH_PORTS_META)
+    try:
+        resp.read()
+    finally:
+        resp.close()
+    return upstream
+
+@app.route("/ollama/unload", methods=["POST"])
+def ollama_unload_route():
+    with BENCH_LOCK:
+        if BENCH["state"] == "running":
+            return jsonify({"error": "en benchmark-körning pågår"}), 409
+
+    body = request.get_json(silent=True) or {}
+    wanted = str(body.get("model") or "").strip()
+
+    loaded = [m.get("name") for m in state_get("models")[0] if m.get("name")]
+    targets = [wanted] if wanted else loaded
+    if not targets:
+        return jsonify({"error": "ingen modell är laddad"}), 409
+
+    unloaded, failed = [], None
+    for name in targets:
+        try:
+            unload_model(name)
+            unloaded.append(name)
+        except BenchError as e:
+            failed = str(e)
+            break
+        except Exception as e:
+            failed = repr(e)
+            break
+
+    # The model list is polled, so it still shows what was just dropped for up
+    # to a second. Saying which names went is what makes the button feel like
+    # it did something before the table catches up.
+    return jsonify({"unloaded": unloaded, "error": failed})
+
+# ============================
 #  BENCHMARK ROUTES
 # ============================
 

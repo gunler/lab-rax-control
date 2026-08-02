@@ -323,6 +323,26 @@
     gap: 14px 18px;
   }
 
+  /* A grid of label / input / hint triples where the labels are not all the
+     same number of lines - "het gpu vid" takes one, "gäspar när urladdning är
+     närmare än" takes two - which staggered every input and hint down the row.
+     Subgrid lines all three parts up on shared rows. The min-height is the
+     fallback for browsers without it: reserve the second label line for
+     everyone, so the inputs agree even when the labels do not. */
+  .field-grid .ctl { margin-top: 0; }
+  .field-grid .ctl label { min-height: 2.6em; }
+  .field-grid .ctl .bench-note { margin-top: 4px; }
+
+  @supports (grid-template-rows: subgrid) {
+    .field-grid .ctl {
+      display: grid;
+      grid-template-rows: subgrid;
+      grid-row: span 3;
+      gap: 0;
+    }
+    .field-grid .ctl label { min-height: 0; align-self: end; }
+  }
+
   /* ---------------- TABS ---------------- */
   /* Same vocabulary as .panel-title: 11px, letter-spaced, dim until selected. */
   .tabs {
@@ -519,6 +539,7 @@
 
     <div class="tabs" role="tablist">
       <button class="tab" id="tabDash" role="tab" aria-selected="true" aria-controls="viewDash">─ DASHBOARD ─</button>
+      <button class="tab" id="tabFace" role="tab" aria-selected="false" aria-controls="viewFace">─ DESKBUDDY ─</button>
       <button class="tab" id="tabBench" role="tab" aria-selected="false" aria-controls="viewBench">─ BENCHMARK ─</button>
     </div>
 
@@ -609,6 +630,13 @@
         <div class="row"><span class="k">cpu</span><span class="v" id="procCpu">–</span></div>
         <div class="row"><span class="k">threads</span><span class="v" id="procThreads">–</span></div>
         <div class="row"><span class="k">rss</span><span class="v" id="procRss">–</span></div>
+
+        <div class="sub">─ VRAM ─</div>
+        <div class="bench-actions" style="margin-top:6px;">
+          <button class="btn small" id="btnUnload" type="button" disabled>⏏ UNLOAD MODEL</button>
+        </div>
+        <div class="bench-note" id="unloadNote" style="margin-top:8px;"></div>
+
         <div class="sub">─ JETSON STATS ─</div>
         <div class="ctl">
           <label for="selJetson">hämtning från jetson</label>
@@ -657,6 +685,49 @@
       </div>
 
     </div>
+    </div>
+
+    <div id="viewFace" role="tabpanel" aria-labelledby="tabFace" hidden>
+      <div class="grid">
+
+        <div class="panel">
+          <span class="panel-title">─ VISNINGSLÄGE ─</span>
+          <div class="row"><span class="k">oled-skärm</span><span class="v" id="faceScreen">–</span></div>
+          <div class="row"><span class="k">ansikte just nu</span><span class="v" id="faceMoodNow">–</span></div>
+          <div class="row"><span class="k">läge på jetson</span><span class="v" id="faceModeNow">–</span></div>
+
+          <div class="ctl">
+            <label for="selFaceMode">deskbuddy</label>
+            <select id="selFaceMode">
+              <option value="hybrid">HYBRID</option>
+              <option value="on">ALLTID PÅ</option>
+              <option value="off">ALLTID AV</option>
+            </select>
+          </div>
+          <div class="bench-note" id="faceModeNote" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="panel">
+          <span class="panel-title">─ ANSIKTSUTTRYCK ─</span>
+          <!-- Filled from the live thresholds, so this reads as what the face
+               is actually doing rather than what the defaults once said. -->
+          <div id="faceLegend"></div>
+        </div>
+
+        <div class="panel wide">
+          <span class="panel-title">─ GRÄNSVÄRDEN ─</span>
+          <div class="ctl-grid field-grid" id="faceFields" style="margin-top:14px;">
+            <div class="bench-note">läser inställningar från jetson…</div>
+          </div>
+          <div class="bench-actions">
+            <button class="btn" id="btnFaceSave" type="button" disabled>▸ SPARA</button>
+            <button class="btn small" id="btnFaceReset" type="button" disabled>återställ standard</button>
+            <button class="btn small" id="btnFaceReload" type="button">läs om</button>
+            <span class="bench-note" id="faceNote"></span>
+          </div>
+        </div>
+
+      </div>
     </div>
 
     <div id="viewBench" role="tabpanel" aria-labelledby="tabBench" hidden>
@@ -861,9 +932,18 @@
 
     btnRestartPi: el('btnRestartPi'), btnRestartJetson: el('btnRestartJetson'),
     restartNote: el('restartNote'),
+    btnUnload: el('btnUnload'), unloadNote: el('unloadNote'),
 
-    tabDash: el('tabDash'), tabBench: el('tabBench'),
-    viewDash: el('viewDash'), viewBench: el('viewBench'),
+    tabDash: el('tabDash'), tabFace: el('tabFace'), tabBench: el('tabBench'),
+    viewDash: el('viewDash'), viewFace: el('viewFace'), viewBench: el('viewBench'),
+
+    faceScreen: el('faceScreen'), faceMoodNow: el('faceMoodNow'),
+    faceModeNow: el('faceModeNow'), selFaceMode: el('selFaceMode'),
+    faceModeNote: el('faceModeNote'), faceLegend: el('faceLegend'),
+    faceFields: el('faceFields'), faceNote: el('faceNote'),
+    btnFaceSave: el('btnFaceSave'), btnFaceReset: el('btnFaceReset'),
+    btnFaceReload: el('btnFaceReload'),
+
     selModelA: el('selModelA'), selModelB: el('selModelB'),
     ctlModelA: el('ctlModelA'), ctlModelB: el('ctlModelB'),
     selCtxA: el('selCtxA'), selCtxB: el('selCtxB'),
@@ -1182,6 +1262,16 @@
       els.procThreads.textContent = '–';
       els.procRss.textContent = '–';
     }
+
+    // Nothing resident means nothing to unload. Left alone while a request of
+    // our own is in flight, so the button does not flicker back to enabled
+    // between the click and the answer.
+    if (!unloading) {
+      els.btnUnload.disabled = !(d.models && d.models.length);
+    }
+
+    /* --- DESKBUDDY --- */
+    faceLive(otop);
 
     /* --- FAN --- */
     const duty = fan.duty || 0;
@@ -2021,16 +2111,336 @@
       });
   }
 
+  /* ---------- deskbuddy ----------
+     The thresholds live on the jetson, next to the render loop that reads
+     them; the pi forwards /face_config both ways. So this is a view onto
+     another machine's config and never keeps its own copy - every save comes
+     back with what was actually applied and what was refused, and that
+     response is what the fields are redrawn from. */
+
+  const FACE_MODE_LABEL = { hybrid: 'HYBRID', on: 'ALLTID PÅ', off: 'ALLTID AV' };
+
+  const FACE_MODE_TEXT = {
+    hybrid: 'ansiktet är skärmsläckare – dashboarden på oled:en tar över när ollama jobbar',
+    on: 'ansiktet visas alltid – siffrorna på oled:en visas aldrig',
+    off: 'oled:en visar alltid siffrorna – ansiktet visas aldrig',
+  };
+
+  const MOOD_SV = {
+    neutral: 'neutral', bored: 'uttråkad', hot: 'het', sleep: 'sover',
+    waking: 'vaknar', excited: 'exalterad', straining: 'ansträngd',
+  };
+
+  // Everything the face reacts to, in the order it is worth reading them.
+  // Anything the proxy publishes that is missing here still round-trips - it
+  // just does not get a field, which is what keeps this page usable against a
+  // proxy that has grown a knob this file has not heard of.
+  const FACE_FIELDS = [
+    { key: 'grace_s', label: 'dashboard kvar efter aktivitet', unit: 's', step: 1 },
+    { key: 'wake_hold_s', label: 'ögonen kvar efter uppvaknande', unit: 's', step: 1 },
+    { key: 'bored_after_s', label: 'uttråkad efter tystnad', unit: 's', step: 5 },
+    { key: 'yawn_below_s', label: 'gäspar när urladdning är närmare än', unit: 's', step: 5 },
+    { key: 'yawn_every_s', label: 'gäspar som mest var', unit: 's', step: 1 },
+    { key: 'gpu_hot_c', label: 'het gpu vid', unit: '°C', step: 1 },
+    { key: 'tps_high', label: 'exalterad vid', unit: 'tok/s', step: 0.5 },
+    { key: 'tps_low', label: 'ansträngd vid', unit: 'tok/s', step: 0.5 },
+  ];
+
+  const faceInputs = {};
+  let faceLoaded = false;
+  let faceDefaults = {};
+  let faceSaving = false;
+
+  function setFaceNote(text, cls) {
+    els.faceNote.textContent = text;
+    els.faceNote.className = 'bench-note' + (cls ? ' ' + cls : '');
+  }
+
+  function fmtNum(v) {
+    if (v == null) return '–';
+    return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(2)));
+  }
+
+  function buildFaceFields(limits, config) {
+    els.faceFields.textContent = '';
+    Object.keys(faceInputs).forEach(function (k) { delete faceInputs[k]; });
+
+    FACE_FIELDS.forEach(function (f) {
+      if (!(f.key in config)) return;
+
+      const lim = limits[f.key] || [];
+      const wrap = document.createElement('div');
+      wrap.className = 'ctl';
+
+      const label = document.createElement('label');
+      label.htmlFor = 'face_' + f.key;
+      label.textContent = f.label + ' (' + f.unit + ')';
+      wrap.appendChild(label);
+
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.id = 'face_' + f.key;
+      input.step = String(f.step);
+      if (lim.length === 2) { input.min = String(lim[0]); input.max = String(lim[1]); }
+      input.value = fmtNum(config[f.key]);
+      wrap.appendChild(input);
+
+      // The range is the jetson's, not this page's - printing it is how a
+      // refused value stops being a surprise.
+      if (lim.length === 2) {
+        const hint = document.createElement('div');
+        hint.className = 'bench-note';
+        hint.textContent = 'tillåtet ' + fmtNum(lim[0]) + '–' + fmtNum(lim[1]);
+        wrap.appendChild(hint);
+      }
+
+      faceInputs[f.key] = input;
+      els.faceFields.appendChild(wrap);
+    });
+  }
+
+  function syncFaceFields(config) {
+    Object.keys(faceInputs).forEach(function (key) {
+      if (key in config) syncControl(faceInputs[key], fmtNum(config[key]));
+    });
+  }
+
+  function legendRow(mood, when) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const k = document.createElement('span');
+    k.className = 'k';
+    k.textContent = MOOD_SV[mood] || mood;
+    const v = document.createElement('span');
+    v.className = 'v';
+    v.textContent = when;
+    row.appendChild(k);
+    row.appendChild(v);
+    return row;
+  }
+
+  function renderFaceLegend(config) {
+    const rows = [
+      ['sleep', 'inget i vram'],
+      ['waking', 'en förfrågan kommer in'],
+      ['neutral', 'modell laddad, inget särskilt'],
+      ['bored', 'tyst i ' + fmtNum(config.bored_after_s) + ' s'],
+      ['excited', '≥ ' + fmtNum(config.tps_high) + ' tok/s'],
+      ['straining', '≤ ' + fmtNum(config.tps_low) + ' tok/s'],
+      ['hot', 'gpu ≥ ' + fmtNum(config.gpu_hot_c) + ' °C (slår allt annat)'],
+    ];
+
+    els.faceLegend.textContent = '';
+    rows.forEach(function (r) { els.faceLegend.appendChild(legendRow(r[0], r[1])); });
+
+    const yawn = document.createElement('div');
+    yawn.className = 'bench-note';
+    yawn.style.marginTop = '10px';
+    yawn.textContent = 'gäspar var ' + fmtNum(config.yawn_every_s) + ':e sekund när '
+      + 'modellen laddas ur om mindre än ' + fmtNum(config.yawn_below_s) + ' s';
+    els.faceLegend.appendChild(yawn);
+  }
+
+  function faceEnabled(on) {
+    els.btnFaceSave.disabled = !on;
+    els.btnFaceReset.disabled = !on;
+  }
+
+  function applyFaceConfig(body) {
+    const config = body.config || {};
+    if (!faceLoaded) {
+      buildFaceFields(body.limits || {}, config);
+      if (body.defaults) faceDefaults = body.defaults;
+      faceLoaded = true;
+      faceEnabled(true);
+    } else {
+      syncFaceFields(config);
+    }
+    renderFaceLegend(config);
+    if (config.mode) {
+      syncControl(els.selFaceMode, config.mode);
+      els.faceModeNote.textContent = FACE_MODE_TEXT[config.mode] || '';
+    }
+  }
+
+  function faceFailed(text) {
+    faceLoaded = false;
+    faceEnabled(false);
+    els.faceFields.textContent = '';
+    setFaceNote(text, 'err');
+  }
+
+  function loadFaceConfig() {
+    setFaceNote('läser inställningar från jetson…');
+    return fetch('/face_config', { cache: 'no-store' })
+      .then(function (r) {
+        return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+      })
+      .then(function (res) {
+        if (!res.ok || res.body.error) {
+          faceFailed(res.body.error || 'kunde inte läsa inställningarna');
+          return;
+        }
+        applyFaceConfig(res.body);
+        setFaceNote('');
+      })
+      .catch(function () { faceFailed('kunde inte nå pi:n'); });
+  }
+
+  function postFaceConfig(payload, okText) {
+    if (faceSaving) return Promise.resolve();
+    faceSaving = true;
+    setFaceNote('sparar…');
+
+    return fetch('/face_config', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+      .then(function (r) {
+        return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+      })
+      .then(function (res) {
+        faceSaving = false;
+        if (!res.ok || res.body.error) {
+          setFaceNote(res.body.error || 'kunde inte spara', 'err');
+          return;
+        }
+
+        applyFaceConfig(res.body);
+
+        // The proxy answers with what it took and what it threw away, so a
+        // value that never landed says so here instead of silently reverting.
+        const rejected = res.body.rejected || {};
+        const names = Object.keys(rejected);
+        if (names.length) {
+          setFaceNote('avvisat: ' + names.map(function (k) {
+            return k + ' (' + rejected[k] + ')';
+          }).join(', '), 'warn');
+        } else if (res.body.warning) {
+          setFaceNote(res.body.warning, 'warn');
+        } else {
+          setFaceNote(okText || 'sparat', 'live');
+        }
+      })
+      .catch(function () {
+        faceSaving = false;
+        setFaceNote('kunde inte nå pi:n', 'err');
+      });
+  }
+
+  function faceSave() {
+    const payload = {};
+    Object.keys(faceInputs).forEach(function (key) {
+      const v = parseFloat(faceInputs[key].value);
+      if (!isNaN(v)) payload[key] = v;
+    });
+    if (!Object.keys(payload).length) {
+      setFaceNote('inget att spara', 'warn');
+      return;
+    }
+    postFaceConfig(payload, 'sparat på jetson');
+  }
+
+  // Thresholds only: the display mode is a separate decision and resetting the
+  // numbers should not also switch the screen back to hybrid.
+  function faceReset() {
+    const payload = {};
+    FACE_FIELDS.forEach(function (f) {
+      if (f.key in faceDefaults) payload[f.key] = faceDefaults[f.key];
+    });
+    if (!Object.keys(payload).length) {
+      setFaceNote('inga standardvärden att återgå till', 'warn');
+      return;
+    }
+    postFaceConfig(payload, 'återställt till standard');
+  }
+
+  // Live state, off the 1 Hz /data poll - /stats carries the mood, the config
+  // the proxy is actually running on, and which screen it drew last.
+  function faceLive(otop) {
+    const face = otop && otop.face;
+    if (!face) {
+      els.faceMoodNow.textContent = '–';
+      els.faceModeNow.textContent = '–';
+      els.faceScreen.textContent = otop ? 'ingen ansiktsdata' : 'oled_proxy nere';
+      return;
+    }
+
+    const mood = face.mood || '–';
+    els.faceMoodNow.textContent = (MOOD_SV[mood] || mood) + ' · ' + mood;
+
+    const mode = (face.config || {}).mode;
+    els.faceModeNow.textContent = mode ? (FACE_MODE_LABEL[mode] || mode) : '–';
+    els.faceScreen.textContent = face.screen === 'stats' ? 'siffror'
+                               : (face.screen === 'face' ? 'ansikte' : '–');
+
+    // Somebody could have changed the mode from another browser, or the proxy
+    // could have been restarted onto the saved value - the jetson is the truth.
+    if (mode && !faceSaving) {
+      syncControl(els.selFaceMode, mode);
+      els.faceModeNote.textContent = FACE_MODE_TEXT[mode] || '';
+    }
+  }
+
+  /* ---------- unload model ---------- */
+
+  let unloading = false;
+
+  function setUnloadNote(text, cls) {
+    els.unloadNote.textContent = text;
+    els.unloadNote.className = 'bench-note' + (cls ? ' ' + cls : '');
+  }
+
+  function unloadModels() {
+    unloading = true;
+    els.btnUnload.disabled = true;
+    setUnloadNote('laddar ur…');
+
+    fetch('/ollama/unload', { method: 'POST', cache: 'no-store' })
+      .then(function (r) {
+        return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+      })
+      .then(function (res) {
+        unloading = false;
+        if (!res.ok || res.body.error) {
+          setUnloadNote(res.body.error || 'kunde inte ladda ur', 'err');
+          return;
+        }
+        const names = res.body.unloaded || [];
+        setUnloadNote(names.length ? 'urladdad: ' + names.join(', ')
+                                   : 'inget att ladda ur', 'live');
+      })
+      .catch(function () {
+        unloading = false;
+        setUnloadNote('kunde inte nå pi:n', 'err');
+      });
+  }
+
   /* ---------- tabs ---------- */
 
-  function showTab(name) {
-    const bench = name === 'bench';
-    els.viewDash.hidden = bench;
-    els.viewBench.hidden = !bench;
-    els.tabDash.setAttribute('aria-selected', String(!bench));
-    els.tabBench.setAttribute('aria-selected', String(bench));
+  const TABS = ['dash', 'face', 'bench'];
+  const TAB_HASH = { dash: '', face: '#face', bench: '#bench' };
 
-    if (bench && !modelsLoaded && jetsonOnline) loadModels();
+  function tabFromHash() {
+    if (location.hash === '#bench') return 'bench';
+    if (location.hash === '#face') return 'face';
+    return 'dash';
+  }
+
+  function showTab(name) {
+    TABS.forEach(function (t) {
+      const view = els['view' + t[0].toUpperCase() + t.slice(1)];
+      const tab = els['tab' + t[0].toUpperCase() + t.slice(1)];
+      view.hidden = t !== name;
+      tab.setAttribute('aria-selected', String(t === name));
+    });
+
+    if (name === 'bench' && !modelsLoaded && jetsonOnline) loadModels();
+    // Read once per visit, not on a timer: the live figures come off /data
+    // anyway, and this is the only thing that needs the limits and defaults.
+    if (name === 'face' && !faceLoaded) loadFaceConfig();
   }
 
   /* ---------- service restart ---------- */
@@ -2192,11 +2602,23 @@
 
   /* ---------- benchmark wiring ---------- */
 
+  // Setting the hash to '' fires no hashchange in every browser, so the dash
+  // tab switches itself; the other two ride the event.
   els.tabDash.addEventListener('click', function () { location.hash = ''; showTab('dash'); });
-  els.tabBench.addEventListener('click', function () { location.hash = '#bench'; });
-  window.addEventListener('hashchange', function () {
-    showTab(location.hash === '#bench' ? 'bench' : 'dash');
+  els.tabFace.addEventListener('click', function () { location.hash = TAB_HASH.face; });
+  els.tabBench.addEventListener('click', function () { location.hash = TAB_HASH.bench; });
+  window.addEventListener('hashchange', function () { showTab(tabFromHash()); });
+
+  /* ---------- deskbuddy wiring ---------- */
+
+  els.selFaceMode.addEventListener('change', function () {
+    postFaceConfig({ mode: this.value }, 'läge ändrat');
   });
+  els.btnFaceSave.addEventListener('click', faceSave);
+  els.btnFaceReset.addEventListener('click', faceReset);
+  els.btnFaceReload.addEventListener('click', loadFaceConfig);
+
+  els.btnUnload.addEventListener('click', unloadModels);
 
   els.rngTempA.addEventListener('input', function () {
     els.rngTempValA.textContent = Number(this.value).toFixed(1);
@@ -2269,7 +2691,7 @@
   poll();
   setInterval(poll, 1000);
 
-  showTab(location.hash === '#bench' ? 'bench' : 'dash');
+  showTab(tabFromHash());
   loadPrompts();
   loadHistory();
   // One unconditional read: a run started from another browser, or one that
