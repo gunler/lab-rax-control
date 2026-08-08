@@ -1,0 +1,3171 @@
+<!DOCTYPE html>
+<html lang="sv">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>lab-rax-control</title>
+<meta name="theme-color" content="#060907">
+<!-- Fan icon inlined as a data URI: keeps the dashboard a single file with no
+     extra request to the Pi, and no second file to copy alongside the app. -->
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 width=%2264%22 height=%2264%22 viewBox=%220 0 64 64%22%3E%3Crect width=%2264%22 height=%2264%22 rx=%2212%22 fill=%22%23060907%22/%3E%3Cg fill=%22%2335ff70%22%3E%3Cpath d=%22M32 32Q33 13 47 9Q53 23 32 32Z%22/%3E%3Cpath d=%22M32 32Q51 33 55 47Q41 53 32 32Z%22/%3E%3Cpath d=%22M32 32Q31 51 17 55Q11 41 32 32Z%22/%3E%3Cpath d=%22M32 32Q13 31 9 17Q23 11 32 32Z%22/%3E%3C/g%3E%3Ccircle cx=%2232%22 cy=%2232%22 r=%226%22 fill=%22%23a6ffc0%22/%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #060907;
+    --bg-panel: rgba(30, 122, 61, 0.06);
+    --fg: #35ff70;
+    --fg-bright: #a6ffc0;
+    --fg-dim: #1e7a3d;
+    --amber: #ffb300;
+    --red: #ff5252;
+    --border: #1e7a3d;
+    --mono: 'JetBrains Mono', 'IBM Plex Mono', 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+
+  * { box-sizing: border-box; }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 14px;
+    min-height: 100vh;
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(
+      to bottom,
+      rgba(0, 0, 0, 0) 0px,
+      rgba(0, 0, 0, 0) 1px,
+      rgba(0, 0, 0, 0.25) 2px
+    );
+    z-index: 50;
+    mix-blend-mode: multiply;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .crt-flicker { animation: flicker 6s infinite; }
+  }
+  @keyframes flicker {
+    0%, 96%, 100% { opacity: 1; }
+    97% { opacity: 0.96; }
+    98% { opacity: 1; }
+  }
+
+  .screen {
+    max-width: 1100px;
+    margin: 0 auto;
+    padding: 18px 16px 40px;
+  }
+
+  /* ---------------- HEADER ---------------- */
+  .titlebar {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    padding-bottom: 10px;
+    margin-bottom: 22px;
+  }
+  .titlebar h1 {
+    font-size: 18px;
+    letter-spacing: 0.12em;
+    margin: 0;
+    color: var(--fg-bright);
+    text-shadow: 0 0 6px rgba(53, 255, 112, 0.5);
+  }
+  .titlebar h1 .cursor {
+    display: inline-block;
+    width: 9px;
+    height: 15px;
+    background: var(--fg-bright);
+    margin-left: 4px;
+    vertical-align: -2px;
+    animation: blink 1.1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .conn {
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    font-size: 12px;
+    color: var(--fg-dim);
+    flex-wrap: wrap;
+  }
+  .conn .link { display: flex; align-items: center; gap: 6px; }
+  .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--fg-dim);
+    box-shadow: none;
+    flex-shrink: 0;
+  }
+  .dot.online { background: var(--fg); box-shadow: 0 0 6px var(--fg); animation: pulse 2s ease-in-out infinite; }
+  .dot.offline { background: var(--red); box-shadow: 0 0 6px var(--red); }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.4; } }
+
+  /* ---------------- PANELS ---------------- */
+  .grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 22px 20px;
+  }
+  @media (max-width: 760px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  .wide { grid-column: 1 / -1; }
+
+  .panel {
+    position: relative;
+    border: 1px solid var(--border);
+    background: var(--bg-panel);
+    padding: 18px 16px 14px;
+    min-width: 0;
+  }
+  .panel-title {
+    position: absolute;
+    top: -9px;
+    left: 14px;
+    background: var(--bg);
+    padding: 0 8px;
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    color: var(--fg-bright);
+  }
+
+  .row { display: flex; justify-content: space-between; gap: 10px; margin: 4px 0; flex-wrap: nowrap; }
+  .row .k { color: var(--fg-dim); white-space: nowrap; }
+  .row .v { color: var(--fg); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; min-width: 0; flex-shrink: 1; }
+
+  .sub { color: var(--fg-dim); font-size: 11px; letter-spacing: 0.12em; margin: 12px 0 2px; }
+
+  .status-word {
+    font-size: 22px;
+    letter-spacing: 0.08em;
+    font-weight: 700;
+    white-space: nowrap;
+    height: 27px;
+    line-height: 27px;
+  }
+  .status-idle { color: var(--fg-dim); }
+  .status-loading { color: var(--amber); animation: pulse 1.4s ease-in-out infinite; }
+  .status-generating { color: var(--fg-bright); text-shadow: 0 0 8px rgba(53,255,112,0.6); }
+  .status-offline { color: var(--red); }
+
+  .big-number {
+    font-size: 30px;
+    color: var(--fg-bright);
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .sparkline {
+    font-size: 20px;
+    letter-spacing: 1px;
+    color: var(--fg);
+    white-space: pre;
+    overflow: hidden;
+    margin-top: 6px;
+    height: 24px;
+    line-height: 24px;
+    min-width: 0;
+    width: 100%;
+    text-align: right;
+  }
+  .sparkline.small { font-size: 16px; height: 20px; line-height: 20px; }
+
+  .gauge {
+    font-size: 13px;
+    white-space: pre;
+    margin: 3px 0;
+    height: 18px;
+    line-height: 18px;
+    overflow: hidden;
+  }
+  .gauge .bar-ok { color: var(--fg); }
+  .gauge .bar-warn { color: var(--amber); }
+  .gauge .bar-hot { color: var(--red); }
+  .gauge .track { color: #10331d; }
+  .gauge .lbl { color: var(--fg-dim); }
+
+  .cores {
+    font-size: 16px;
+    letter-spacing: 2px;
+    color: var(--fg);
+    margin-top: 4px;
+    height: 20px;
+    line-height: 20px;
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  /* ---------------- LOADED MODELS TABLE ---------------- */
+  /* The table is the one thing here that cannot always fit a phone, so it
+     scrolls inside its own panel rather than pushing the page sideways. */
+  .table-scroll { overflow-x: auto; }
+
+  table.models {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 13px;
+    white-space: nowrap;
+  }
+  table.models th {
+    text-align: right;
+    font-weight: normal;
+    color: var(--fg-dim);
+    letter-spacing: 0.1em;
+    font-size: 11px;
+    padding: 0 0 6px 18px;
+    border-bottom: 1px solid var(--border);
+  }
+  table.models td {
+    text-align: right;
+    padding: 5px 0 0 18px;
+    color: var(--fg);
+    font-variant-numeric: tabular-nums;
+  }
+  table.models th:first-child,
+  table.models td:first-child {
+    text-align: left;
+    padding-left: 0;
+    color: var(--fg-bright);
+  }
+  table.models td.empty {
+    text-align: left;
+    color: var(--fg-dim);
+    padding-top: 8px;
+  }
+  table.models td.na { color: var(--fg-dim); }
+  table.models td.warn { color: var(--amber); }
+  table.models td.best { color: var(--fg-bright); }
+  table.models td.fail { color: var(--red); }
+
+  .na { color: var(--fg-dim); }
+
+  /* ---------------- CONTROLS ---------------- */
+  .ctl { margin-top: 14px; }
+  .ctl label {
+    display: block;
+    color: var(--fg-dim);
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    margin-bottom: 5px;
+  }
+  .ctl select {
+    width: 100%;
+    background: #071008;
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 13px;
+    padding: 6px 8px;
+    cursor: pointer;
+    appearance: none;
+    background-image: linear-gradient(45deg, transparent 50%, var(--fg-dim) 50%),
+                      linear-gradient(135deg, var(--fg-dim) 50%, transparent 50%);
+    background-position: calc(100% - 15px) center, calc(100% - 10px) center;
+    background-size: 5px 5px, 5px 5px;
+    background-repeat: no-repeat;
+  }
+  .ctl select:focus-visible, .ctl input:focus-visible { outline: 2px solid var(--fg-bright); }
+  .ctl select option { background: #071008; color: var(--fg); }
+
+  .ctl input[type=range] {
+    width: 100%;
+    appearance: none;
+    height: 18px;
+    background: transparent;
+    cursor: pointer;
+    margin: 0;
+  }
+  .ctl input[type=range]::-webkit-slider-runnable-track {
+    height: 6px;
+    background: #10331d;
+    border: 1px solid var(--border);
+  }
+  .ctl input[type=range]::-webkit-slider-thumb {
+    appearance: none;
+    width: 10px;
+    height: 16px;
+    margin-top: -6px;
+    background: var(--fg);
+    box-shadow: 0 0 6px var(--fg);
+    border: 0;
+  }
+  .ctl input[type=range]::-moz-range-track {
+    height: 6px;
+    background: #10331d;
+    border: 1px solid var(--border);
+  }
+  .ctl input[type=range]::-moz-range-thumb {
+    width: 10px;
+    height: 16px;
+    border-radius: 0;
+    background: var(--fg);
+    box-shadow: 0 0 6px var(--fg);
+    border: 0;
+  }
+  .ctl.disabled { opacity: 0.4; }
+
+  .ctl-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 14px 18px;
+  }
+
+  /* A grid of label / input / hint triples where the labels are not all the
+     same number of lines - "het gpu vid" takes one, "gäspar när urladdning är
+     närmare än" takes two - which staggered every input and hint down the row.
+     Subgrid lines all three parts up on shared rows. The min-height is the
+     fallback for browsers without it: reserve the second label line for
+     everyone, so the inputs agree even when the labels do not. */
+  .field-grid .ctl { margin-top: 0; }
+  .field-grid .ctl label { min-height: 2.6em; }
+  .field-grid .ctl .bench-note { margin-top: 4px; }
+
+  @supports (grid-template-rows: subgrid) {
+    .field-grid .ctl {
+      display: grid;
+      grid-template-rows: subgrid;
+      grid-row: span 3;
+      gap: 0;
+    }
+    .field-grid .ctl label { min-height: 0; align-self: end; }
+  }
+
+  /* ---------------- LED RING PREVIEW ---------------- */
+  /* Sized in the flow rather than fixed, so it survives a phone. The glow is a
+     drop-shadow on each dot: a WS2812B in a ceiling is seen as a wash on the
+     panels around it, and a flat dot reads as an icon rather than a light. */
+  .ring-wrap { display: flex; justify-content: center; padding: 6px 0 10px; }
+  .ring { width: 190px; max-width: 100%; height: auto; }
+  .ring .rim { fill: none; stroke: var(--border); stroke-width: 1; }
+  .ring .led { stroke: #0c1a11; stroke-width: 0.6; }
+  .ring .idx { font-size: 5px; fill: var(--fg-dim); font-family: var(--mono); }
+
+  .swatch {
+    height: 14px;
+    margin-top: 6px;
+    border: 1px solid var(--border);
+    background: #071008;
+  }
+
+  /* ---------------- TABS ---------------- */
+  /* Same vocabulary as .panel-title: 11px, letter-spaced, dim until selected. */
+  .tabs {
+    display: flex;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--border);
+    margin: -8px 0 24px;
+  }
+  .tab {
+    background: transparent;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    margin-bottom: -1px;
+    color: var(--fg-dim);
+    font-family: var(--mono);
+    font-size: 11px;
+    letter-spacing: 0.14em;
+    padding: 9px 16px;
+    cursor: pointer;
+  }
+  .tab:hover { color: var(--fg); }
+  .tab[aria-selected="true"] {
+    color: var(--fg-bright);
+    border-bottom-color: var(--fg);
+    text-shadow: 0 0 6px rgba(53, 255, 112, 0.5);
+  }
+  .tab:focus-visible { outline: 2px solid var(--fg-bright); }
+
+  /* ---------------- BUTTONS & TEXT INPUTS ---------------- */
+  .btn {
+    background: transparent;
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 12px;
+    letter-spacing: 0.08em;
+    padding: 7px 16px;
+    cursor: pointer;
+  }
+  .btn:hover:not(:disabled) { border-color: var(--fg); color: var(--fg-bright); }
+  .btn:disabled { opacity: 0.35; cursor: default; }
+  .btn:focus-visible { outline: 2px solid var(--fg-bright); }
+  .btn.stop { color: var(--amber); border-color: var(--amber); }
+  .btn.small { font-size: 11px; padding: 4px 10px; }
+  .btn[aria-pressed="true"] { color: var(--fg-bright); border-color: var(--fg); }
+
+  .ctl input[type=number],
+  .ctl textarea {
+    width: 100%;
+    background: #071008;
+    border: 1px solid var(--border);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 13px;
+    padding: 6px 8px;
+  }
+  .ctl textarea {
+    font-size: 12px;
+    line-height: 1.45;
+    min-height: 120px;
+    resize: vertical;
+  }
+  .ctl textarea:read-only { color: var(--fg-dim); }
+  .ctl textarea:focus-visible { outline: 2px solid var(--fg-bright); }
+
+  /* ---------------- BENCHMARK ---------------- */
+  .bench-actions {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    flex-wrap: wrap;
+    margin-top: 16px;
+  }
+  .bench-note { font-size: 11px; color: var(--fg-dim); }
+  .bench-note.warn { color: var(--amber); }
+  .bench-note.err { color: var(--red); }
+  .bench-note.live { color: var(--fg-bright); }
+
+  .prompt-presets { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+
+  .bench-slots {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px 20px;
+  }
+  @media (max-width: 760px) {
+    .bench-slots { grid-template-columns: 1fr; }
+  }
+  /* The B header carries the copy button and A's does not, so without a fixed
+     height that one button pushes the whole B column out of line with A. */
+  .slot-config .sub {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 0;
+    min-height: 26px;
+  }
+  .slot-config .ctl:first-of-type { margin-top: 8px; }
+
+  /* Model-written SVG, rendered in a sandbox with scripting switched off. */
+  .svg-frame {
+    width: 100%;
+    height: 300px;
+    border: 1px solid var(--border);
+    background: #071008;
+    display: block;
+  }
+
+  .slot-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 8px;
+  }
+  .slot-head .name {
+    color: var(--fg-bright);
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .badge {
+    font-size: 10px;
+    letter-spacing: 0.12em;
+    padding: 1px 7px;
+    border: 1px solid var(--fg-dim);
+    color: var(--fg-dim);
+    flex-shrink: 0;
+  }
+  .badge.run { color: var(--fg-bright); border-color: var(--fg); }
+  .badge.warn { color: var(--amber); border-color: var(--amber); }
+  .badge.fail { color: var(--red); border-color: var(--red); }
+
+  /* The answers themselves. A benchmark you cannot read the output of only
+     tells you which model is fastest at being wrong. */
+  .resp {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: 12px;
+    line-height: 1.5;
+    min-height: 90px;
+    max-height: 340px;
+    overflow-y: auto;
+  }
+  .resp:empty::before { content: "–"; color: var(--fg-dim); }
+  .resp.failed { color: var(--red); }
+
+  /* Manual verdict. Three states, not a checkbox: "not graded yet" and
+     "failed" are different facts and the log needs to keep them apart. */
+  .grade-btns { display: flex; gap: 6px; }
+  .btn.grade-fail[aria-pressed="true"] { color: var(--red); border-color: var(--red); }
+
+  #copyFallback {
+    width: 100%;
+    margin-top: 10px;
+    min-height: 90px;
+    background: #071008;
+    border: 1px solid var(--amber);
+    color: var(--fg);
+    font-family: var(--mono);
+    font-size: 11px;
+    padding: 6px 8px;
+  }
+
+  tr.hist { cursor: pointer; }
+  tr.hist:hover td { color: var(--fg-bright); }
+
+  .footer {
+    margin-top: 26px;
+    font-size: 11px;
+    color: var(--fg-dim);
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+</style>
+</head>
+<body class="crt-flicker">
+  <div class="screen">
+
+    <div class="titlebar">
+      <h1>LAB::RAX::CONTROL<span class="cursor"></span></h1>
+      <div class="conn">
+        <span class="link"><span class="dot offline" id="dotPi"></span><span id="txtPi">pi offline</span></span>
+        <span class="link"><span class="dot offline" id="dotJetson"></span><span id="txtJetson">jetson</span></span>
+        <span class="link"><span class="dot offline" id="dotOtop"></span><span id="txtOtop">otop</span></span>
+        <span id="clock"></span>
+      </div>
+    </div>
+
+    <div class="tabs" role="tablist">
+      <button class="tab" id="tabDash" role="tab" aria-selected="true" aria-controls="viewDash">─ DASHBOARD ─</button>
+      <button class="tab" id="tabFace" role="tab" aria-selected="false" aria-controls="viewFace">─ DESKBUDDY ─</button>
+      <button class="tab" id="tabLed" role="tab" aria-selected="false" aria-controls="viewLed">─ LED-STRIP ─</button>
+      <button class="tab" id="tabBench" role="tab" aria-selected="false" aria-controls="viewBench">─ BENCHMARK ─</button>
+    </div>
+
+    <div id="viewDash" role="tabpanel" aria-labelledby="tabDash">
+    <div class="grid">
+
+      <div class="panel">
+        <span class="panel-title">─ TOKENS ─</span>
+        <div class="status-word status-idle" id="statusWord">IDLE</div>
+        <div class="row"><span class="k">tok/s</span>
+          <span class="v big-number" id="tpsVal">0.0</span></div>
+        <div class="sparkline" id="spark"></div>
+        <div class="row"><span class="k">output tokens</span><span class="v" id="tokensVal">–</span></div>
+        <div class="row"><span class="k">prompt tokens</span><span class="v" id="promptVal">–</span></div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ STATUS ─</span>
+        <div class="row"><span class="k">link</span><span class="v" id="jetsonLink">–</span></div>
+        <div class="row"><span class="k">jetson ip</span><span class="v" id="jetsonIp">–</span></div>
+        <div class="row"><span class="k">pi ip</span><span class="v" id="piIp">–</span></div>
+        <div class="row"><span class="k">data source</span><span class="v" id="tempSource">–</span></div>
+        <div class="row"><span class="k">ha bridge</span><span class="v" id="bridgeStatus">–</span></div>
+
+        <div class="sub">─ STARTA OM ─</div>
+        <div class="bench-actions" style="margin-top:6px;">
+          <button class="btn small" id="btnRestartPi" type="button">↻ PI</button>
+          <button class="btn small" id="btnRestartJetson" type="button">↻ JETSON</button>
+        </div>
+        <div class="bench-note" id="restartNote" style="margin-top:8px;"></div>
+      </div>
+
+      <div class="panel wide">
+        <span class="panel-title">─ LOADED MODELS ─</span>
+        <div class="table-scroll">
+          <table class="models">
+            <thead>
+              <tr>
+                <th>model</th><th>size</th><th>vram</th>
+                <th>placement</th><th>ctx</th><th>expires</th>
+              </tr>
+            </thead>
+            <tbody id="modelsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ TEMPERATURES ─</span>
+        <div class="gauge" id="tPi">pi   –</div>
+        <div class="gauge" id="tCpu">cpu  –</div>
+        <div class="gauge" id="tGpu">gpu  –</div>
+        <div class="gauge" id="tNvme">nvme –</div>
+        <div class="sub">─ SOC ─</div>
+        <div class="gauge" id="tSoc0">soc0 –</div>
+        <div class="gauge" id="tSoc1">soc1 –</div>
+        <div class="gauge" id="tSoc2">soc2 –</div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ JETSON LOAD ─</span>
+        <div class="row"><span class="k">cpu load</span><span class="v" id="cpuLoadVal">–</span></div>
+        <div class="gauge" id="cpuGauge"></div>
+        <div class="sparkline small" id="cpuSpark"></div>
+        <div class="row" style="margin-top:10px;"><span class="k">gr3d (gpu load)</span><span class="v" id="gpuLoadVal">–</span></div>
+        <div class="gauge" id="gpuGauge"></div>
+        <div class="sparkline small" id="gpuSpark"></div>
+        <div class="sub">─ CORES ─</div>
+        <div class="cores" id="coreBars">–</div>
+        <div class="row"><span class="k">load avg</span><span class="v" id="loadAvg">– – –</span></div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ UNIFIED MEM / SWAP / POWER ─</span>
+        <div class="row"><span class="k">unified ram</span></div>
+        <div class="gauge" id="ramGauge"></div>
+        <div class="row"><span class="k">used / total</span><span class="v" id="ramNums">– / –</span></div>
+        <div class="row" style="margin-top:12px;"><span class="k">swap</span></div>
+        <div class="gauge" id="swapGauge"></div>
+        <div class="row"><span class="k">used / total</span><span class="v" id="swapNums">– / –</span></div>
+        <div class="row"><span class="k">cached (zram)</span><span class="v" id="swapCached">–</span></div>
+        <div class="row" style="margin-top:12px;"><span class="k">vdd_in</span>
+          <span class="v big-number" id="powerVal">–</span></div>
+      </div>
+
+      <div class="panel">
+        <span class="panel-title">─ OLLAMA PROCESS ─</span>
+        <div class="row"><span class="k">cpu</span><span class="v" id="procCpu">–</span></div>
+        <div class="row"><span class="k">threads</span><span class="v" id="procThreads">–</span></div>
+        <div class="row"><span class="k">rss</span><span class="v" id="procRss">–</span></div>
+
+        <div class="sub">─ VRAM ─</div>
+        <div class="bench-actions" style="margin-top:6px;">
+          <button class="btn small" id="btnUnload" type="button" disabled>⏏ UNLOAD MODEL</button>
+        </div>
+        <div class="bench-note" id="unloadNote" style="margin-top:8px;"></div>
+
+        <div class="sub">─ JETSON STATS ─</div>
+        <div class="ctl">
+          <label for="selJetson">hämtning från jetson</label>
+          <select id="selJetson">
+            <option value="on">ON</option>
+            <option value="off">OFF</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="panel wide">
+        <span class="panel-title">─ FAN CONTROL ─</span>
+        <div class="row">
+          <span class="k">mode</span>
+          <span class="v" id="fanMode">–</span>
+        </div>
+        <div class="row"><span class="k">duty</span><span class="v big-number" id="fanDuty">0%</span></div>
+        <div class="gauge" id="fanGauge"></div>
+        <div class="sparkline small" id="fanSpark"></div>
+        <div class="row" style="margin-top:8px;"><span class="k">reglerar efter</span><span class="v" id="fanSource">–</span></div>
+        <div class="row"><span class="k">regler-temp</span><span class="v" id="fanTemp">–</span></div>
+
+        <div class="ctl-grid" style="margin-top:18px;">
+          <div class="ctl">
+            <label for="selMode">fläktläge</label>
+            <select id="selMode">
+              <option value="AUTO">AUTO</option>
+              <option value="MANUAL">MANUAL</option>
+            </select>
+          </div>
+          <div class="ctl">
+            <label for="selSensor">auto styrs av</label>
+            <select id="selSensor">
+              <option value="highest">högsta temp</option>
+              <option value="pi">pi cpu</option>
+              <option value="jetson_cpu">jetson cpu</option>
+              <option value="jetson_gpu">jetson gpu</option>
+              <option value="jetson_nvme">jetson nvme</option>
+            </select>
+          </div>
+          <div class="ctl" id="dutyCtl">
+            <label for="rngDuty">manuell hastighet: <span id="rngDutyVal">0</span>%</label>
+            <input type="range" id="rngDuty" min="0" max="100" step="1" value="0">
+          </div>
+        </div>
+      </div>
+
+    </div>
+    </div>
+
+    <div id="viewFace" role="tabpanel" aria-labelledby="tabFace" hidden>
+      <div class="grid">
+
+        <div class="panel">
+          <span class="panel-title">─ VISNINGSLÄGE ─</span>
+          <div class="row"><span class="k">oled-skärm</span><span class="v" id="faceScreen">–</span></div>
+          <div class="row"><span class="k">ansikte just nu</span><span class="v" id="faceMoodNow">–</span></div>
+          <div class="row"><span class="k">läge på jetson</span><span class="v" id="faceModeNow">–</span></div>
+
+          <div class="ctl">
+            <label for="selFaceMode">deskbuddy</label>
+            <select id="selFaceMode">
+              <option value="hybrid">HYBRID</option>
+              <option value="on">ALLTID PÅ</option>
+              <option value="off">ALLTID AV</option>
+            </select>
+          </div>
+          <div class="bench-note" id="faceModeNote" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="panel">
+          <span class="panel-title">─ ANSIKTSUTTRYCK ─</span>
+          <!-- Filled from the live thresholds, so this reads as what the face
+               is actually doing rather than what the defaults once said. -->
+          <div id="faceLegend"></div>
+        </div>
+
+        <div class="panel wide">
+          <span class="panel-title">─ GRÄNSVÄRDEN ─</span>
+          <div class="ctl-grid field-grid" id="faceFields" style="margin-top:14px;">
+            <div class="bench-note">läser inställningar från jetson…</div>
+          </div>
+          <div class="bench-actions">
+            <button class="btn" id="btnFaceSave" type="button" disabled>▸ SPARA</button>
+            <button class="btn small" id="btnFaceReset" type="button" disabled>återställ standard</button>
+            <button class="btn small" id="btnFaceReload" type="button">läs om</button>
+            <span class="bench-note" id="faceNote"></span>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div id="viewLed" role="tabpanel" aria-labelledby="tabLed" hidden>
+      <div class="grid">
+
+        <div class="panel">
+          <span class="panel-title">─ RINGEN ─</span>
+          <!-- A plan view of the ceiling: ten dots where the ten LEDs are,
+               rotated by the same origin_deg the strip is. Filled from the
+               pixels oled_proxy publishes, so this is what is actually lit and
+               not a second guess at it - sampled once a second, which is why a
+               spinning comet lands somewhere different every frame. -->
+          <div class="ring-wrap">
+            <svg class="ring" id="ledRing" viewBox="-60 -60 120 120" aria-label="led-ring"></svg>
+          </div>
+          <div class="row"><span class="k">scen</span><span class="v" id="ledScene">–</span></div>
+          <div class="row"><span class="k">drivare</span><span class="v" id="ledDriver">–</span></div>
+          <div class="row"><span class="k">effekttak</span><span class="v" id="ledPower">–</span></div>
+          <div class="bench-note" id="ledError" style="margin-top:8px;"></div>
+        </div>
+
+        <div class="panel">
+          <span class="panel-title">─ LÄGE ─</span>
+          <div class="bench-actions" style="margin-top:0;">
+            <button class="btn" id="btnLedPower" type="button" aria-pressed="false">⏻ LED PÅ/AV</button>
+            <span class="bench-note" id="ledModeNote"></span>
+          </div>
+
+          <div class="ctl">
+            <label for="selLedMode">läge</label>
+            <select id="selLedMode">
+              <option value="auto">AUTO – följer maskinen</option>
+              <option value="thermal">TERMOMETER – ringen som mätare</option>
+              <option value="static">LAMPA – fast färg</option>
+              <option value="off">AV</option>
+            </select>
+          </div>
+
+          <div class="ctl">
+            <label for="rngLedBright">ljusstyrka: <span id="rngLedBrightVal">–</span>%</label>
+            <input type="range" id="rngLedBright" min="0" max="100" step="1" value="45">
+          </div>
+
+          <div class="ctl" id="ctlLedColor">
+            <label for="rngLedHue">lampfärg: <span id="rngLedHueVal">–</span>°</label>
+            <input type="range" id="rngLedHue" min="0" max="360" step="1" value="140">
+            <div class="swatch" id="ledSwatch"></div>
+          </div>
+        </div>
+
+        <div class="panel wide">
+          <span class="panel-title">─ SCENER I AUTO-LÄGE ─</span>
+          <!-- Built from the live thresholds for the same reason the deskbuddy
+               legend is: it should say what the ring is doing, not what the
+               defaults once said. -->
+          <div id="ledLegend"></div>
+        </div>
+
+        <div class="panel wide">
+          <span class="panel-title">─ INSTÄLLNINGAR ─</span>
+          <div class="ctl-grid field-grid" id="ledFields" style="margin-top:14px;">
+            <div class="bench-note">läser inställningar från jetson…</div>
+          </div>
+          <div class="bench-actions">
+            <button class="btn" id="btnLedSave" type="button" disabled>▸ SPARA</button>
+            <button class="btn small" id="btnLedReset" type="button" disabled>återställ standard</button>
+            <button class="btn small" id="btnLedReload" type="button">läs om</button>
+            <span class="bench-note" id="ledNote"></span>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div id="viewBench" role="tabpanel" aria-labelledby="tabBench" hidden>
+      <div class="grid">
+
+        <div class="panel wide">
+          <span class="panel-title">─ BENCHMARK ─</span>
+
+          <!-- Settings are per slot, so the same model can be run against
+               itself at two context sizes or two temperatures. -->
+          <div class="bench-slots">
+            <div class="slot-config">
+              <div class="sub">─ A ─</div>
+              <div class="ctl" id="ctlModelA">
+                <label for="selModelA">modell</label>
+                <select id="selModelA"></select>
+              </div>
+              <div class="ctl" id="ctlCtxA">
+                <label for="selCtxA">context window</label>
+                <select id="selCtxA">
+                  <option value="">modellens default</option>
+                  <option value="2048">2048</option>
+                  <option value="4096" selected>4096</option>
+                  <option value="8192">8192</option>
+                  <option value="16384">16384</option>
+                  <option value="32768">32768</option>
+                  <option value="65536">65536</option>
+                  <option value="131072">131072</option>
+                </select>
+              </div>
+              <div class="ctl" id="ctlTempA">
+                <label for="rngTempA">temperature: <span id="rngTempValA">0.7</span></label>
+                <input type="range" id="rngTempA" min="0" max="1.5" step="0.1" value="0.7">
+              </div>
+            </div>
+
+            <div class="slot-config">
+              <div class="sub">─ B ─ <button class="btn small" id="btnCopyAB" type="button">kopiera a → b</button></div>
+              <div class="ctl" id="ctlModelB">
+                <label for="selModelB">modell</label>
+                <select id="selModelB"></select>
+              </div>
+              <div class="ctl" id="ctlCtxB">
+                <label for="selCtxB">context window</label>
+                <select id="selCtxB">
+                  <option value="">modellens default</option>
+                  <option value="2048">2048</option>
+                  <option value="4096" selected>4096</option>
+                  <option value="8192">8192</option>
+                  <option value="16384">16384</option>
+                  <option value="32768">32768</option>
+                  <option value="65536">65536</option>
+                  <option value="131072">131072</option>
+                </select>
+              </div>
+              <div class="ctl" id="ctlTempB">
+                <label for="rngTempB">temperature: <span id="rngTempValB">0.7</span></label>
+                <input type="range" id="rngTempB" min="0" max="1.5" step="0.1" value="0.7">
+              </div>
+            </div>
+          </div>
+
+          <div class="ctl" id="ctlPrompt" style="margin-top:18px;">
+            <label for="txtPrompt">prompt</label>
+            <div class="prompt-presets" id="promptPresets"></div>
+            <textarea id="txtPrompt" spellcheck="false"></textarea>
+          </div>
+          <div class="bench-note" id="promptNote"></div>
+
+          <div class="bench-actions">
+            <button class="btn" id="btnRun">▶ KÖR HEAD-TO-HEAD</button>
+            <button class="btn stop" id="btnCancel" disabled>■ AVBRYT</button>
+            <button class="btn" id="btnCopyReview" disabled>⧉ KOPIERA FÖR BEDÖMNING</button>
+            <span class="bench-note" id="benchStatus">redo</span>
+          </div>
+          <!-- Last-resort path when neither clipboard route works. -->
+          <textarea id="copyFallback" spellcheck="false" readonly hidden></textarea>
+        </div>
+
+        <div class="panel">
+          <span class="panel-title">─ SVAR A ─</span>
+          <div class="slot-head">
+            <span class="name" id="nameA">–</span>
+            <button class="btn small" id="btnCodeA" type="button" hidden aria-pressed="false">visa kod</button>
+            <span class="badge" id="badgeA">idle</span>
+          </div>
+          <div class="resp" id="respA"></div>
+          <div class="row" style="margin-top:10px;"><span class="k">tok/s</span><span class="v" id="tpsA">–</span></div>
+          <div class="row"><span class="k">output tokens</span><span class="v" id="outA">–</span></div>
+          <div class="row" id="gradeRowA" hidden>
+            <span class="k">betyg</span>
+            <span class="grade-btns">
+              <button class="btn small" id="btnPassA" type="button" aria-pressed="false">PASS</button>
+              <button class="btn small grade-fail" id="btnFailA" type="button" aria-pressed="false">FAIL</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="panel">
+          <span class="panel-title">─ SVAR B ─</span>
+          <div class="slot-head">
+            <span class="name" id="nameB">–</span>
+            <button class="btn small" id="btnCodeB" type="button" hidden aria-pressed="false">visa kod</button>
+            <span class="badge" id="badgeB">idle</span>
+          </div>
+          <div class="resp" id="respB"></div>
+          <div class="row" style="margin-top:10px;"><span class="k">tok/s</span><span class="v" id="tpsB">–</span></div>
+          <div class="row"><span class="k">output tokens</span><span class="v" id="outB">–</span></div>
+          <div class="row" id="gradeRowB" hidden>
+            <span class="k">betyg</span>
+            <span class="grade-btns">
+              <button class="btn small" id="btnPassB" type="button" aria-pressed="false">PASS</button>
+              <button class="btn small grade-fail" id="btnFailB" type="button" aria-pressed="false">FAIL</button>
+            </span>
+          </div>
+        </div>
+
+        <div class="panel wide">
+          <span class="panel-title">─ JÄMFÖRELSE ─</span>
+          <div class="table-scroll">
+            <table class="models">
+              <thead>
+                <tr><th>mätvärde</th><th id="cmpHeadA">a</th><th id="cmpHeadB">b</th></tr>
+              </thead>
+              <tbody id="cmpBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel wide">
+          <span class="panel-title">─ HISTORIK ─</span>
+          <div class="table-scroll">
+            <table class="models">
+              <thead>
+                <tr>
+                  <th>tid</th><th>prompt</th><th>modell a</th><th>tok/s</th>
+                  <th>modell b</th><th>tok/s</th><th>ctx</th><th>needle</th><th>betyg</th>
+                </tr>
+              </thead>
+              <tbody id="histBody"></tbody>
+            </table>
+          </div>
+          <div class="bench-actions">
+            <button class="btn small" id="btnHistClear">rensa historik</button>
+            <span class="bench-note" id="histNote"></span>
+          </div>
+        </div>
+
+      </div>
+    </div>
+
+    <div class="footer">
+      <span id="footLeft">polling every 1s</span>
+      <span>lab-rax-control · pi-hosted · jetson via ssh + otop:11436</span>
+    </div>
+
+  </div>
+
+<script>
+(function () {
+  const SPARK_CHARS = '▁▂▃▄▅▆▇█';
+  const HISTORY_LEN = 44;
+
+  // Circular buffer for tok/s: the first sample lands in the rightmost slot,
+  // each following sample fills one slot further to the left. Once every slot
+  // has been written the pointer wraps back to the right and overwrites from
+  // there - there's no shifting/scrolling. Same behaviour as jetson-otop.
+  const tpsHistory = new Array(HISTORY_LEN).fill(null);
+  let writeIndex = HISTORY_LEN - 1;
+
+  // The load/duty histories replace the old scrolling line charts, so they
+  // scroll left instead of wrapping.
+  const cpuHistory = [];
+  const gpuHistory = [];
+  const fanHistory = [];
+
+  const el = function (id) { return document.getElementById(id); };
+
+  const els = {
+    dotPi: el('dotPi'), txtPi: el('txtPi'),
+    dotJetson: el('dotJetson'), txtJetson: el('txtJetson'),
+    dotOtop: el('dotOtop'), txtOtop: el('txtOtop'),
+    clock: el('clock'),
+    statusWord: el('statusWord'),
+    tpsVal: el('tpsVal'), spark: el('spark'),
+    tokensVal: el('tokensVal'), promptVal: el('promptVal'),
+    jetsonLink: el('jetsonLink'), jetsonIp: el('jetsonIp'), piIp: el('piIp'),
+    bridgeStatus: el('bridgeStatus'), modelsBody: el('modelsBody'),
+    tPi: el('tPi'), tCpu: el('tCpu'), tGpu: el('tGpu'), tNvme: el('tNvme'),
+    tSoc0: el('tSoc0'), tSoc1: el('tSoc1'), tSoc2: el('tSoc2'),
+    tempSource: el('tempSource'),
+    cpuLoadVal: el('cpuLoadVal'), cpuGauge: el('cpuGauge'), cpuSpark: el('cpuSpark'),
+    gpuLoadVal: el('gpuLoadVal'), gpuGauge: el('gpuGauge'), gpuSpark: el('gpuSpark'),
+    coreBars: el('coreBars'), loadAvg: el('loadAvg'),
+    ramGauge: el('ramGauge'), ramNums: el('ramNums'), powerVal: el('powerVal'),
+    swapGauge: el('swapGauge'), swapNums: el('swapNums'), swapCached: el('swapCached'),
+    procCpu: el('procCpu'), procThreads: el('procThreads'), procRss: el('procRss'),
+    fanMode: el('fanMode'), fanDuty: el('fanDuty'), fanGauge: el('fanGauge'),
+    fanSpark: el('fanSpark'), fanSource: el('fanSource'), fanTemp: el('fanTemp'),
+    selMode: el('selMode'), selSensor: el('selSensor'), selJetson: el('selJetson'),
+    rngDuty: el('rngDuty'), rngDutyVal: el('rngDutyVal'), dutyCtl: el('dutyCtl'),
+
+    btnRestartPi: el('btnRestartPi'), btnRestartJetson: el('btnRestartJetson'),
+    restartNote: el('restartNote'),
+    btnUnload: el('btnUnload'), unloadNote: el('unloadNote'),
+
+    tabDash: el('tabDash'), tabFace: el('tabFace'), tabLed: el('tabLed'),
+    tabBench: el('tabBench'),
+    viewDash: el('viewDash'), viewFace: el('viewFace'), viewLed: el('viewLed'),
+    viewBench: el('viewBench'),
+
+    ledRing: el('ledRing'), ledScene: el('ledScene'), ledDriver: el('ledDriver'),
+    ledPower: el('ledPower'), ledError: el('ledError'),
+    btnLedPower: el('btnLedPower'), selLedMode: el('selLedMode'),
+    ledModeNote: el('ledModeNote'),
+    rngLedBright: el('rngLedBright'), rngLedBrightVal: el('rngLedBrightVal'),
+    ctlLedColor: el('ctlLedColor'),
+    rngLedHue: el('rngLedHue'), rngLedHueVal: el('rngLedHueVal'),
+    ledSwatch: el('ledSwatch'),
+    ledLegend: el('ledLegend'), ledFields: el('ledFields'), ledNote: el('ledNote'),
+    btnLedSave: el('btnLedSave'), btnLedReset: el('btnLedReset'),
+    btnLedReload: el('btnLedReload'),
+
+    faceScreen: el('faceScreen'), faceMoodNow: el('faceMoodNow'),
+    faceModeNow: el('faceModeNow'), selFaceMode: el('selFaceMode'),
+    faceModeNote: el('faceModeNote'), faceLegend: el('faceLegend'),
+    faceFields: el('faceFields'), faceNote: el('faceNote'),
+    btnFaceSave: el('btnFaceSave'), btnFaceReset: el('btnFaceReset'),
+    btnFaceReload: el('btnFaceReload'),
+
+    selModelA: el('selModelA'), selModelB: el('selModelB'),
+    ctlModelA: el('ctlModelA'), ctlModelB: el('ctlModelB'),
+    selCtxA: el('selCtxA'), selCtxB: el('selCtxB'),
+    ctlCtxA: el('ctlCtxA'), ctlCtxB: el('ctlCtxB'),
+    rngTempA: el('rngTempA'), rngTempB: el('rngTempB'),
+    rngTempValA: el('rngTempValA'), rngTempValB: el('rngTempValB'),
+    ctlTempA: el('ctlTempA'), ctlTempB: el('ctlTempB'),
+    btnCopyAB: el('btnCopyAB'),
+    btnCodeA: el('btnCodeA'), btnCodeB: el('btnCodeB'),
+    txtPrompt: el('txtPrompt'), ctlPrompt: el('ctlPrompt'),
+    promptPresets: el('promptPresets'), promptNote: el('promptNote'),
+    btnRun: el('btnRun'), btnCancel: el('btnCancel'), benchStatus: el('benchStatus'),
+    btnCopyReview: el('btnCopyReview'), copyFallback: el('copyFallback'),
+    gradeRowA: el('gradeRowA'), btnPassA: el('btnPassA'), btnFailA: el('btnFailA'),
+    gradeRowB: el('gradeRowB'), btnPassB: el('btnPassB'), btnFailB: el('btnFailB'),
+    nameA: el('nameA'), badgeA: el('badgeA'), respA: el('respA'),
+    tpsA: el('tpsA'), outA: el('outA'),
+    nameB: el('nameB'), badgeB: el('badgeB'), respB: el('respB'),
+    tpsB: el('tpsB'), outB: el('outB'),
+    cmpHeadA: el('cmpHeadA'), cmpHeadB: el('cmpHeadB'), cmpBody: el('cmpBody'),
+    histBody: el('histBody'), btnHistClear: el('btnHistClear'),
+    histNote: el('histNote'),
+  };
+
+  function tickClock() {
+    els.clock.textContent = new Date().toLocaleTimeString('sv-SE');
+  }
+  tickClock();
+  setInterval(tickClock, 1000);
+
+  /* ---------- renderers ---------- */
+
+  function barHtml(percent, width, warn, hot, suffix) {
+    const p = Math.max(0, Math.min(100, percent));
+    const filled = Math.round((p / 100) * width);
+    const cls = p >= hot ? 'bar-hot' : (p >= warn ? 'bar-warn' : 'bar-ok');
+    return '[<span class="' + cls + '">' + '█'.repeat(filled) + '</span>' +
+           '<span class="track">' + '░'.repeat(width - filled) + '</span>] ' + suffix;
+  }
+
+  function pctBar(percent, width) {
+    if (percent == null) return '<span class="na">n/a</span>';
+    const p = Math.max(0, Math.min(100, percent));
+    return barHtml(p, width || 24, 60, 85, p.toFixed(0) + '%');
+  }
+
+  // Temperatures map 0-100 degC onto the bar, amber from 65, red from 80.
+  function tempBar(label, celsius, width) {
+    const pad = (label + '     ').slice(0, 5);
+    if (celsius == null) {
+      return '<span class="lbl">' + pad + '</span><span class="na">n/a</span>';
+    }
+    return '<span class="lbl">' + pad + '</span>' +
+           barHtml(celsius, width || 20, 65, 80, celsius.toFixed(1) + '°C');
+  }
+
+  function sparkWrapped(values) {
+    const known = values.filter(function (v) { return v != null; });
+    const max = Math.max.apply(null, known.concat([1]));
+    return values.map(function (v) {
+      if (v == null) return ' ';
+      const idx = Math.min(SPARK_CHARS.length - 1, Math.round((v / max) * (SPARK_CHARS.length - 1)));
+      return SPARK_CHARS[idx];
+    }).join('');
+  }
+
+  // Fixed 0-100 scale, right-aligned, oldest sample falls off the left edge.
+  function sparkScroll(values) {
+    const body = values.map(function (v) {
+      if (v == null) return ' ';
+      const p = Math.max(0, Math.min(100, v));
+      const idx = Math.min(SPARK_CHARS.length - 1, Math.round((p / 100) * (SPARK_CHARS.length - 1)));
+      return SPARK_CHARS[idx];
+    }).join('');
+    return ' '.repeat(Math.max(0, HISTORY_LEN - values.length)) + body;
+  }
+
+  function push(arr, v) {
+    arr.push(v);
+    while (arr.length > HISTORY_LEN) arr.shift();
+  }
+
+  function coreBars(cores) {
+    if (!cores || !cores.length) return '–';
+    return cores.map(function (v) {
+      const idx = Math.min(SPARK_CHARS.length - 1, Math.round((v / 100) * (SPARK_CHARS.length - 1)));
+      return SPARK_CHARS[idx];
+    }).join(' ');
+  }
+
+  function fmtMb(mb) {
+    if (mb == null) return '–';
+    if (mb >= 1024) return (mb / 1024).toFixed(1) + ' GB';
+    return Math.round(mb) + ' MB';
+  }
+
+  // Ollama reports model sizes in decimal units, so 5322246714 reads as
+  // "5.3 GB" here exactly as it does in `ollama ps`.
+  function fmtBytes(n) {
+    if (n == null) return null;
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let i = 0;
+    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+    return (i === 0 ? n : n.toFixed(1)) + ' ' + units[i];
+  }
+
+  function fmtExpires(seconds) {
+    if (seconds == null) return null;
+    // keep_alive=-1 parks the expiry centuries out; don't print the countdown.
+    if (seconds > 1e8) return 'forever';
+    const s = Math.max(0, Math.round(seconds));
+    if (s < 60) return s + 's';
+    const m = Math.floor(s / 60);
+    if (m < 60) return m + 'm' + String(s % 60).padStart(2, '0') + 's';
+    return Math.floor(m / 60) + 'h' + String(m % 60).padStart(2, '0') + 'm';
+  }
+
+  function cell(text, cls) {
+    const td = document.createElement('td');
+    td.textContent = text == null ? '–' : text;
+    if (text == null) td.className = 'na';
+    else if (cls) td.className = cls;
+    return td;
+  }
+
+  function renderModels(models) {
+    const body = els.modelsBody;
+    body.textContent = '';
+
+    if (!models || !models.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 6;
+      td.className = 'empty';
+      td.textContent = 'no models loaded';
+      tr.appendChild(td);
+      body.appendChild(tr);
+      return;
+    }
+
+    models.forEach(function (m) {
+      const tr = document.createElement('tr');
+      // size_text and expires_text are what the SSH fallback provides: the CLI
+      // prints them already formatted and has no VRAM column at all.
+      const placement = m.processor || null;
+      tr.appendChild(cell(m.name));
+      tr.appendChild(cell(fmtBytes(m.size) || m.size_text || null));
+      tr.appendChild(cell(fmtBytes(m.size_vram)));
+      tr.appendChild(cell(placement,
+                          placement && placement.includes('CPU') ? 'warn' : null));
+      tr.appendChild(cell(m.context_length == null ? null : String(m.context_length)));
+      tr.appendChild(cell(fmtExpires(m.expires_in_s) || m.expires_text || null));
+      body.appendChild(tr);
+    });
+  }
+
+  function setDot(dot, text, ok, label) {
+    dot.className = 'dot ' + (ok ? 'online' : 'offline');
+    text.textContent = label;
+  }
+
+  /* ---------- control sync ----------
+     Server state drives the widgets, except while the user is actually
+     touching one - otherwise a poll landing mid-drag would yank the slider
+     back to the last value the server saw. */
+
+  let dragging = false;
+
+  function syncControl(node, value) {
+    if (document.activeElement === node) return;
+    if (node.value !== value) node.value = value;
+  }
+
+  /* ---------- main render ---------- */
+
+  function render(d) {
+    const jetson = d.jetson || {};
+    const otop = d.otop;
+    const fan = d.fan || {};
+    const pi = d.pi || {};
+
+    setDot(els.dotJetson, els.txtJetson, jetson.online,
+           jetson.enabled ? (jetson.online ? 'jetson online' : 'jetson offline') : 'jetson off');
+    setDot(els.dotOtop, els.txtOtop, !!otop, otop ? 'otop online' : 'otop n/a');
+
+    /* --- TOKENS --- */
+    if (otop) {
+      const st = otop.status || 'idle';
+      els.statusWord.textContent = st.toUpperCase();
+      els.statusWord.className = 'status-word status-' + st;
+      els.tpsVal.textContent = (otop.tps || 0).toFixed(1);
+      els.tokensVal.textContent = otop.tokens || 0;
+      els.promptVal.textContent = otop.prompt_tokens || 0;
+
+      tpsHistory[writeIndex] = otop.tps || 0;
+      writeIndex--;
+      if (writeIndex < 0) writeIndex = HISTORY_LEN - 1;
+    } else {
+      els.statusWord.textContent = 'NO PROXY';
+      els.statusWord.className = 'status-word status-offline';
+      els.tpsVal.textContent = '0.0';
+      els.tokensVal.textContent = '–';
+      els.promptVal.textContent = '–';
+    }
+    els.spark.textContent = sparkWrapped(tpsHistory);
+
+    /* --- STATUS --- */
+    // Running on the fallback path is not an error, but it is worth noticing -
+    // amber rather than red, since everything still works.
+    if (!jetson.link) {
+      els.jetsonLink.textContent = 'no path';
+      els.jetsonLink.style.color = '';
+    } else {
+      els.jetsonLink.textContent = jetson.link + (jetson.control_master ? ' · muxed' : '');
+      els.jetsonLink.style.color = jetson.link_fallback ? 'var(--amber)' : '';
+    }
+    els.jetsonIp.textContent = jetson.ip || '–';
+    els.piIp.textContent = pi.ip || '–';
+
+    // 'stats' is the fast path via oled_proxy; 'ssh' means that feed went away
+    // and the poller took over. Working, but worth noticing - hence amber.
+    if (jetson.source === 'stats') {
+      els.tempSource.textContent = 'otop /stats';
+      els.tempSource.style.color = '';
+    } else if (jetson.source === 'ssh') {
+      els.tempSource.textContent = 'ssh (fallback)';
+      els.tempSource.style.color = 'var(--amber)';
+    } else {
+      els.tempSource.textContent = '–';
+      els.tempSource.style.color = '';
+    }
+
+    // The bridge is a separate process, so "running" and "reaching the broker"
+    // are different questions and both are worth answering.
+    const bridge = d.bridge || {};
+    if (!bridge.online) {
+      els.bridgeStatus.textContent = 'offline';
+      els.bridgeStatus.style.color = 'var(--fg-dim)';
+    } else if (bridge.mqtt) {
+      els.bridgeStatus.textContent = 'online · mqtt ok';
+      els.bridgeStatus.style.color = '';
+    } else {
+      els.bridgeStatus.textContent = 'online · no mqtt';
+      els.bridgeStatus.style.color = 'var(--amber)';
+    }
+
+    renderModels(d.models);
+
+    /* --- TEMPERATURES --- */
+    els.tPi.innerHTML = tempBar('pi', pi.temp);
+    els.tCpu.innerHTML = tempBar('cpu', jetson.cpu);
+    els.tGpu.innerHTML = tempBar('gpu', jetson.gpu);
+    els.tNvme.innerHTML = tempBar('nvme', jetson.nvme);
+    els.tSoc0.innerHTML = tempBar('soc0', jetson.soc0);
+    els.tSoc1.innerHTML = tempBar('soc1', jetson.soc1);
+    els.tSoc2.innerHTML = tempBar('soc2', jetson.soc2);
+
+    /* --- LOAD ---
+       tegrastats over SSH is the primary source; the otop feed is the
+       fallback so the gauges keep moving if SSH is the part that's down. */
+    const sys = (otop && otop.system) || {};
+    const cpuLoad = jetson.cpu_load != null ? jetson.cpu_load
+                  : (sys.cpu_percent != null ? sys.cpu_percent : null);
+    const gpuLoad = jetson.gpu_load != null ? jetson.gpu_load
+                  : (sys.gpu_percent != null ? sys.gpu_percent : null);
+
+    els.cpuLoadVal.textContent = cpuLoad == null ? '–' : cpuLoad.toFixed(0) + '%';
+    els.cpuGauge.innerHTML = pctBar(cpuLoad);
+    push(cpuHistory, cpuLoad);
+    els.cpuSpark.textContent = sparkScroll(cpuHistory);
+
+    els.gpuLoadVal.textContent = gpuLoad == null ? '–' : gpuLoad.toFixed(0) + '%';
+    els.gpuGauge.innerHTML = pctBar(gpuLoad);
+    push(gpuHistory, gpuLoad);
+    els.gpuSpark.textContent = sparkScroll(gpuHistory);
+
+    els.coreBars.textContent = coreBars(sys.per_core);
+    const la = sys.load_avg || [];
+    els.loadAvg.textContent = la.length
+      ? la.map(function (x) { return x.toFixed(2); }).join('  ')
+      : '– – –';
+
+    /* --- UNIFIED MEM / POWER --- */
+    els.ramGauge.innerHTML = pctBar(sys.ram_percent != null ? sys.ram_percent : null);
+    els.ramNums.textContent = (sys.ram_used_mb != null || sys.ram_total_mb != null)
+      ? fmtMb(sys.ram_used_mb) + ' / ' + fmtMb(sys.ram_total_mb)
+      : '– / –';
+
+    // Swap comes from tegrastats. Thresholds are tighter than the load gauges
+    // on purpose: swap in use at all means the unified RAM has run out.
+    const swUsed = jetson.swap_used_mb, swTotal = jetson.swap_total_mb;
+    if (swTotal == null) {
+      els.swapGauge.innerHTML = '<span class="na">n/a</span>';
+      els.swapNums.textContent = '– / –';
+    } else if (swTotal === 0) {
+      els.swapGauge.innerHTML = '<span class="na">no swap configured</span>';
+      els.swapNums.textContent = '– / –';
+    } else {
+      els.swapGauge.innerHTML = barHtml(
+        (swUsed / swTotal) * 100, 24, 25, 60, (100 * swUsed / swTotal).toFixed(0) + '%');
+      els.swapNums.textContent = fmtMb(swUsed) + ' / ' + fmtMb(swTotal);
+    }
+    els.swapCached.textContent = jetson.swap_cached_mb == null
+      ? '–' : fmtMb(jetson.swap_cached_mb);
+
+    els.powerVal.textContent = jetson.power == null ? '–' : jetson.power.toFixed(2) + ' W';
+
+    /* --- OLLAMA PROCESS --- */
+    const proc = sys.ollama_process;
+    if (proc) {
+      els.procCpu.textContent = (proc.cpu_percent || 0).toFixed(1) + '%';
+      els.procThreads.textContent = proc.threads;
+      els.procRss.textContent = fmtMb(proc.rss_mb);
+    } else {
+      els.procCpu.textContent = otop ? 'not found' : '–';
+      els.procThreads.textContent = '–';
+      els.procRss.textContent = '–';
+    }
+
+    // Nothing resident means nothing to unload. Left alone while a request of
+    // our own is in flight, so the button does not flicker back to enabled
+    // between the click and the answer.
+    if (!unloading) {
+      els.btnUnload.disabled = !(d.models && d.models.length);
+    }
+
+    /* --- DESKBUDDY --- */
+    faceLive(otop);
+
+    /* --- LED RING --- */
+    ledLive(otop);
+
+    /* --- FAN --- */
+    const duty = fan.duty || 0;
+    els.fanMode.textContent = fan.mode || '–';
+    els.fanDuty.textContent = duty + '%';
+    els.fanGauge.innerHTML = pctBar(duty);
+    push(fanHistory, duty);
+    els.fanSpark.textContent = sparkScroll(fanHistory);
+    els.fanSource.textContent = fan.control_source || '–';
+    els.fanTemp.textContent = fan.control_temp == null ? '–' : fan.control_temp.toFixed(1) + '°C';
+
+    syncControl(els.selMode, fan.mode || 'AUTO');
+    syncControl(els.selSensor, fan.sensor || 'highest');
+    syncControl(els.selJetson, jetson.enabled ? 'on' : 'off');
+
+    if (!dragging && document.activeElement !== els.rngDuty) {
+      els.rngDuty.value = fan.manual_duty != null ? fan.manual_duty : 0;
+      els.rngDutyVal.textContent = els.rngDuty.value;
+    }
+    els.dutyCtl.className = 'ctl' + (fan.mode === 'MANUAL' ? '' : ' disabled');
+  }
+
+  /* ---------- benchmark ----------
+     Runs live on the pi, not in this page: /bench/run starts a worker thread
+     and returns, and everything below is a view onto its state. Closing the
+     tab, reloading, or picking the page up on a phone mid-run all work,
+     because the run was never held inside a request. */
+
+  const BENCH_INTERVAL = 700;
+  const BENCH_STATUS_TEXT = {
+    pending: 'väntar', running: 'kör', done: 'klar',
+    error: 'fel', cancelled: 'avbruten',
+  };
+
+  let benchTimer = null;
+  let benchRunning = false;
+  let modelsLoaded = false;
+  let jetsonOnline = false;
+  let presets = [];
+  let promptKey = 'code';
+  let ctxDefault = 4096;
+  let charsPerCtx = 2.4;
+  let defaultReview = '';
+
+  function fmtSecs(s) {
+    if (s == null) return null;
+    return s < 1 ? (s * 1000).toFixed(0) + ' ms' : s.toFixed(2) + ' s';
+  }
+
+  function fmtTps(v) { return v == null ? null : v.toFixed(1); }
+  function fmtInt(v) { return v == null ? null : String(v); }
+
+  function setBenchStatus(text, cls) {
+    els.benchStatus.textContent = text;
+    els.benchStatus.className = 'bench-note' + (cls ? ' ' + cls : '');
+  }
+
+  function slotCtx(sel) {
+    return sel.value ? parseInt(sel.value, 10) : null;
+  }
+
+  function currentSlots() {
+    return [
+      { sel: els.selModelA, ctx: els.selCtxA, temp: els.rngTempA },
+      { sel: els.selModelB, ctx: els.selCtxB, temp: els.rngTempB },
+    ].filter(function (s) { return !!s.sel.value; })
+     .map(function (s) {
+       return {
+         model: s.sel.value,
+         num_ctx: slotCtx(s.ctx),
+         temperature: parseFloat(s.temp.value),
+       };
+     });
+  }
+
+  /* ---------- prompt presets ---------- */
+
+  function presetByKey(key) {
+    for (let i = 0; i < presets.length; i++) {
+      if (presets[i].key === key) return presets[i];
+    }
+    return null;
+  }
+
+  // Sized against the larger window, matching haystack_ctx() on the pi: both
+  // models must get identical text, and the smaller window truncating it is
+  // the interesting result rather than a flaw.
+  function haystackChars() {
+    const known = [slotCtx(els.selCtxA), slotCtx(els.selCtxB)]
+      .filter(function (v) { return !!v; });
+    return Math.round((known.length ? Math.max.apply(null, known) : ctxDefault)
+                      * charsPerCtx);
+  }
+
+  function applyPromptKey(key) {
+    promptKey = key;
+
+    const buttons = els.promptPresets.querySelectorAll('.btn');
+    for (let i = 0; i < buttons.length; i++) {
+      buttons[i].setAttribute('aria-pressed',
+        String(buttons[i].dataset.key === key));
+    }
+
+    const preset = presetByKey(key);
+
+    // The haystack is built on the pi, once per run, so both models get the
+    // same bytes - there is no text to edit here, only a description of what
+    // will be generated.
+    if (preset && preset.generated) {
+      els.txtPrompt.readOnly = true;
+      els.txtPrompt.value =
+        'needle-in-a-haystack genereras per körning:\n\n' +
+        '  · en maskinlogg på ~' + haystackChars().toLocaleString('sv-SE') +
+        ' tecken (~' + Math.round(haystackChars() / 4).toLocaleString('sv-SE') +
+        ' tokens)\n' +
+        '  · en underhållskod gömd på 62% djup, slumpad varje körning\n' +
+        '  · frågan ställs sist: svara med koden\n\n' +
+        'båda modellerna får exakt samma logg. rätt svar = PASS.';
+      els.promptNote.textContent =
+        'skalas efter context window · ' + preset.description;
+      els.promptNote.className = 'bench-note';
+      return;
+    }
+
+    els.txtPrompt.readOnly = false;
+    if (preset && preset.text != null) els.txtPrompt.value = preset.text;
+    els.promptNote.textContent = preset ? preset.description : 'egen prompt';
+    els.promptNote.className = 'bench-note';
+  }
+
+  function renderPresets() {
+    els.promptPresets.textContent = '';
+
+    presets.forEach(function (p) {
+      const b = document.createElement('button');
+      b.className = 'btn small';
+      b.type = 'button';
+      b.textContent = p.label;
+      b.dataset.key = p.key;
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', function () { applyPromptKey(p.key); });
+      els.promptPresets.appendChild(b);
+    });
+  }
+
+  function loadPrompts() {
+    return fetch('/bench/prompts', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('bad status ' + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        presets = d.prompts || [];
+        ctxDefault = d.default_ctx || ctxDefault;
+        defaultReview = d.default_review || '';
+
+        const ctx = presetByKey('context');
+        if (ctx && ctx.chars_per_ctx) charsPerCtx = ctx.chars_per_ctx;
+
+        if (d.default_temp != null) {
+          [[els.rngTempA, els.rngTempValA],
+           [els.rngTempB, els.rngTempValB]].forEach(function (pair) {
+            pair[0].value = d.default_temp;
+            pair[1].textContent = Number(d.default_temp).toFixed(1);
+          });
+        }
+
+        renderPresets();
+        applyPromptKey(presets.length ? presets[0].key : 'custom');
+      })
+      .catch(function () {
+        setBenchStatus('kunde inte hämta prompterna', 'err');
+      });
+  }
+
+  /* ---------- model list ---------- */
+
+  function fillModels(sel, models, fallbackIndex) {
+    const wanted = sel.value;
+    sel.textContent = '';
+
+    models.forEach(function (m) {
+      const opt = document.createElement('option');
+      opt.value = m.name;
+      opt.textContent = m.name +
+        (m.parameter_size ? '  ' + m.parameter_size : '') +
+        (m.quantization ? ' ' + m.quantization : '');
+      sel.appendChild(opt);
+    });
+
+    if (!models.length) return;
+
+    const names = models.map(function (m) { return m.name; });
+    if (names.indexOf(wanted) >= 0) sel.value = wanted;
+    else sel.value = names[Math.min(fallbackIndex, names.length - 1)];
+  }
+
+  function loadModels() {
+    return fetch('/bench/models', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('bad status ' + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        const models = d.models || [];
+        modelsLoaded = models.length > 0;
+
+        // Slot A defaults to whatever is already resident: benchmarking the
+        // model that is loaded costs no eviction, so it is the cheap choice.
+        let first = 0;
+        if (d.loaded) {
+          const at = models.map(function (m) { return m.name; }).indexOf(d.loaded);
+          if (at >= 0) first = at;
+        }
+
+        fillModels(els.selModelA, models, first);
+        fillModels(els.selModelB, models, first === 0 ? 1 : 0);
+
+        if (d.error) setBenchStatus('modellista: ' + d.error, 'err');
+        else if (!models.length) setBenchStatus('inga nedladdade modeller', 'warn');
+        else if (d.upstream === 'proxy') {
+          setBenchStatus(models.length + ' modeller · via oled-proxyn', 'warn');
+        } else setBenchStatus(models.length + ' modeller nedladdade');
+
+        updateRunEnabled();
+      })
+      .catch(function () {
+        modelsLoaded = false;
+        setBenchStatus('kunde inte hämta modellistan', 'err');
+        updateRunEnabled();
+      });
+  }
+
+  /* ---------- run state ---------- */
+
+  function updateRunEnabled() {
+    els.btnRun.disabled = benchRunning || !modelsLoaded || !jetsonOnline;
+    els.btnCancel.disabled = !benchRunning;
+
+    if (benchRunning) return;
+    if (!jetsonOnline) setBenchStatus('jetson offline – inget att mäta', 'err');
+  }
+
+  function benchJetson(jetson) {
+    const online = !!(jetson && jetson.online && jetson.enabled !== false);
+    if (online === jetsonOnline) return;
+
+    jetsonOnline = online;
+    // A jetson that just came back is worth a fresh model list - the old one
+    // was fetched from a machine that has since been away.
+    if (online && !modelsLoaded) loadModels();
+    else updateRunEnabled();
+  }
+
+  function setControlsDisabled(off) {
+    [els.selModelA, els.selModelB, els.selCtxA, els.selCtxB,
+     els.rngTempA, els.rngTempB, els.txtPrompt, els.btnCopyAB]
+      .forEach(function (c) { c.disabled = off; });
+
+    [els.ctlModelA, els.ctlModelB, els.ctlCtxA, els.ctlCtxB,
+     els.ctlTempA, els.ctlTempB, els.ctlPrompt]
+      .forEach(function (c) { c.className = 'ctl' + (off ? ' disabled' : ''); });
+
+    const buttons = els.promptPresets.querySelectorAll('.btn');
+    for (let i = 0; i < buttons.length; i++) buttons[i].disabled = off;
+  }
+
+  /* ---------- rendering a run ---------- */
+
+  function setResp(pane, text, failed) {
+    if (pane.textContent !== text) {
+      // Only stick to the bottom if the reader was already there - scrolling
+      // back to re-read something must not fight the incoming tokens.
+      const pinned = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 24;
+      pane.textContent = text;
+      if (pinned) pane.scrollTop = pane.scrollHeight;
+    }
+    pane.className = 'resp' + (failed ? ' failed' : '');
+  }
+
+  function badgeClass(status) {
+    if (status === 'running') return 'badge run';
+    if (status === 'error') return 'badge fail';
+    if (status === 'cancelled') return 'badge warn';
+    return 'badge';
+  }
+
+  /* ---------- drawings ----------
+     The visual preset asks for an SVG, because a wrong clock is obvious to
+     anyone and a wrong sorting function is not. The markup comes from a
+     language model, so it is rendered in an iframe with scripting switched off
+     entirely - sandbox="" without allow-scripts - and stripped of scripts,
+     event handlers and external references before it even gets there. */
+
+  const showCode = [false, false];
+
+  function extractSvg(text) {
+    // Greedy to the last closing tag, so a drawing containing a nested <svg>
+    // is not cut short at the first one.
+    const m = /<svg[\s\S]*<\/svg>/i.exec(text || '');
+    return m ? m[0] : null;
+  }
+
+  function sanitizeSvg(svg) {
+    return svg
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+      .replace(/\son\w+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s(?:xlink:)?href\s*=\s*(?:"(?!#)[^"]*"|'(?!#)[^']*')/gi, '');
+  }
+
+  function renderSvg(pane, svg) {
+    // Rebuilding the iframe on every poll would make it flicker.
+    if (pane.dataset.svg === svg) return;
+    pane.dataset.svg = svg;
+    pane.textContent = '';
+
+    const frame = document.createElement('iframe');
+    frame.className = 'svg-frame';
+    frame.setAttribute('sandbox', '');
+    frame.setAttribute('title', 'svg-svar');
+    frame.srcdoc = '<!DOCTYPE html><meta charset="utf-8"><style>' +
+      'html,body{margin:0;height:100%;display:flex;align-items:center;' +
+      'justify-content:center;background:#071008}' +
+      'svg{max-width:100%;max-height:100%;height:auto}</style>' +
+      sanitizeSvg(svg);
+    pane.appendChild(frame);
+  }
+
+  function renderSlot(d, i, entry, name, badge, resp, tps, out, codeBtn) {
+    if (!entry) {
+      name.textContent = '–';
+      badge.textContent = 'idle';
+      badge.className = 'badge';
+      codeBtn.hidden = true;
+      delete resp.dataset.svg;
+      setResp(resp, '', false);
+      tps.textContent = '–';
+      out.textContent = '–';
+      return;
+    }
+
+    const metrics = entry.metrics || {};
+    name.textContent = entry.model;
+    badge.textContent = BENCH_STATUS_TEXT[entry.status] || entry.status;
+    badge.className = badgeClass(entry.status);
+
+    // Nothing to render until the closing tag arrives, so the markup streams
+    // in as text and turns into a picture the moment it is complete.
+    const svg = (d.prompt_key === 'visual' && !entry.error)
+      ? extractSvg(entry.text) : null;
+    codeBtn.hidden = !svg;
+
+    if (svg && !showCode[i]) {
+      renderSvg(resp, svg);
+      resp.className = 'resp';
+    } else {
+      delete resp.dataset.svg;
+      setResp(resp, entry.error ? entry.error : (entry.text || ''),
+              !!entry.error);
+    }
+
+    // A tilde marks the pi's running estimate; it is replaced by ollama's own
+    // eval_count the moment the model finishes.
+    const live = metrics.live ? '~' : '';
+    tps.textContent = metrics.tok_s == null ? '–' : fmtTps(metrics.tok_s) + live;
+    out.textContent = metrics.eval_count == null
+      ? '–' : fmtInt(metrics.eval_count) + live;
+  }
+
+  // metric, reader, formatter, and which direction counts as better. The ones
+  // with no direction are context, not a contest.
+  const CMP_ROWS = [
+    ['tok/s', 'tok_s', fmtTps, 'high'],
+    ['prompt tok/s', 'prompt_tok_s', fmtTps, 'high'],
+    ['ttft', 'ttft_s', fmtSecs, 'low'],
+    ['load', 'load_s', fmtSecs, 'low'],
+    ['output tokens', 'eval_count', fmtInt, null],
+    ['prompt tokens', 'prompt_eval_count', fmtInt, null],
+    ['generering', 'eval_s', fmtSecs, 'low'],
+    ['prompt eval', 'prompt_eval_s', fmtSecs, 'low'],
+    ['total (ollama)', 'total_s', fmtSecs, null],
+    ['wall (pi)', 'wall_s', fmtSecs, null],
+  ];
+
+  function cmpRow(label, values, classes) {
+    const tr = document.createElement('tr');
+    tr.appendChild(cell(label));
+    values.forEach(function (v, i) { tr.appendChild(cell(v, classes[i])); });
+    els.cmpBody.appendChild(tr);
+  }
+
+  function renderComparison(d) {
+    const entries = d.entries || [];
+    els.cmpBody.textContent = '';
+    els.cmpHeadA.textContent = entries[0] ? entries[0].model : 'a';
+    els.cmpHeadB.textContent = entries[1] ? entries[1].model : 'b';
+
+    if (!entries.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 3;
+      td.className = 'empty';
+      td.textContent = 'ingen körning ännu';
+      tr.appendChild(td);
+      els.cmpBody.appendChild(tr);
+      return;
+    }
+
+    cmpRow('status',
+           entries.map(function (e) {
+             return e.error || BENCH_STATUS_TEXT[e.status] || e.status;
+           }),
+           entries.map(function (e) {
+             return e.status === 'error' ? 'fail'
+                  : (e.status === 'cancelled' ? 'warn' : null);
+           }));
+
+    // What each side actually ran with. Amber when the two differ - that is
+    // when tok/s stops being a comparison between models and starts being a
+    // comparison between settings, and you need to see it.
+    function settingsRow(label, read) {
+      const values = entries.map(read);
+      const differs = values.length > 1 && values[0] !== values[1];
+      cmpRow(label, values, values.map(function () {
+        return differs ? 'warn' : null;
+      }));
+    }
+
+    settingsRow('context window', function (e) {
+      const ctx = (e.options || {}).num_ctx;
+      return ctx == null ? 'modellens default' : String(ctx);
+    });
+    settingsRow('temperature', function (e) {
+      const t = (e.options || {}).temperature;
+      return t == null ? null : Number(t).toFixed(1);
+    });
+
+    CMP_ROWS.forEach(function (row) {
+      const raw = entries.map(function (e) { return (e.metrics || {})[row[1]]; });
+      const known = raw.filter(function (v) { return v != null; });
+
+      let best = null;
+      if (row[3] && known.length > 1) {
+        best = row[3] === 'high' ? Math.max.apply(null, known)
+                                 : Math.min.apply(null, known);
+      }
+
+      cmpRow(row[0],
+             raw.map(function (v) { return row[2](v); }),
+             raw.map(function (v) {
+               return best != null && v === best ? 'best' : null;
+             }));
+    });
+
+    // Only meaningful for the context preset, where there is an answer key.
+    if (d.needle) {
+      cmpRow('needle (' + d.needle + ')',
+             entries.map(function (e) {
+               return e.pass == null ? null : (e.pass ? 'PASS' : 'FAIL');
+             }),
+             entries.map(function (e) {
+               return e.pass == null ? null : (e.pass ? 'best' : 'fail');
+             }));
+    }
+  }
+
+  function runHeadline(d) {
+    const entries = d.entries || [];
+    const at = Math.min(d.current || 0, Math.max(0, entries.length - 1));
+    const entry = entries[at];
+    if (!entry) return 'kör';
+
+    const metrics = entry.metrics || {};
+    return 'kör ' + (at + 1) + '/' + entries.length + ' · ' + entry.model +
+           (metrics.eval_count ? ' · ' + metrics.eval_count + ' tokens' : '') +
+           (metrics.tok_s ? ' · ' + fmtTps(metrics.tok_s) + ' tok/s' : '') +
+           (d.upstream === 'direct' ? ' · direkt mot ollama' : '');
+  }
+
+  // Kept so the code/picture toggle can re-render without refetching - which
+  // would yank a history run you were reading back to the live one.
+  let lastBench = null;
+
+  function applyBench(d) {
+    lastBench = d;
+    const entries = d.entries || [];
+
+    renderSlot(d, 0, entries[0], els.nameA, els.badgeA, els.respA,
+               els.tpsA, els.outA, els.btnCodeA);
+    renderSlot(d, 1, entries[1], els.nameB, els.badgeB, els.respB,
+               els.tpsB, els.outB, els.btnCodeB);
+    renderComparison(d);
+    renderGrades(d);
+
+    const running = d.state === 'running';
+    if (running !== benchRunning) {
+      benchRunning = running;
+      setControlsDisabled(running);
+      updateRunEnabled();
+
+      // A finished run is the only thing that changes the history file.
+      if (!running) loadHistory();
+    }
+
+    if (running) {
+      startBenchPoll();
+      setBenchStatus(runHeadline(d), 'live');
+    } else if (d.state === 'done') {
+      stopBenchPoll();
+      setBenchStatus('klar', null);
+    } else if (d.state === 'cancelled') {
+      stopBenchPoll();
+      setBenchStatus('avbruten', 'warn');
+    } else if (d.state === 'error') {
+      stopBenchPoll();
+      setBenchStatus('körningen misslyckades', 'err');
+    } else {
+      stopBenchPoll();
+    }
+  }
+
+  function benchTick() {
+    fetch('/bench/state', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('bad status ' + r.status);
+        return r.json();
+      })
+      .then(applyBench)
+      .catch(function () {
+        setBenchStatus('tappade kontakten med pi:n', 'err');
+      });
+  }
+
+  function startBenchPoll() {
+    if (!benchTimer) benchTimer = setInterval(benchTick, BENCH_INTERVAL);
+  }
+
+  function stopBenchPoll() {
+    if (benchTimer) { clearInterval(benchTimer); benchTimer = null; }
+  }
+
+  /* ---------- copy for review ----------
+     The rack does the measuring; judging an answer is still a human call.
+     This hands you the prompt, both answers and a rubric as one block of text
+     to paste wherever you like - nothing leaves the network on its own. */
+
+  function slotLabel(i) { return i === 0 ? 'A' : 'B'; }
+
+  function settingsLine(entry) {
+    const o = entry.options || {};
+    return 'ctx ' + (o.num_ctx == null ? 'default' : o.num_ctx) +
+           ', temp ' + (o.temperature == null
+             ? '–' : Number(o.temperature).toFixed(1));
+  }
+
+  function buildReview(d) {
+    const entries = d.entries || [];
+    const preset = presetByKey(d.prompt_key);
+    const when = new Date(((d.finished || d.ts || 0) * 1000) || Date.now());
+    const out = [];
+
+    out.push('# Benchmark · ' + (preset ? preset.label : (d.prompt_key || 'egen')) +
+             ' · ' + when.toLocaleString('sv-SE'));
+    out.push('');
+    out.push('## Prompt');
+
+    // The context test's haystack is hundreds of thousands of characters and
+    // useless in a chat window - the preview plus the answer key is what makes
+    // that run judgeable.
+    if (d.prompt) {
+      out.push(d.prompt);
+    } else {
+      out.push(d.prompt_preview || '');
+      out.push('');
+      out.push('[loggen förkortad · ' +
+               Number(d.prompt_chars || 0).toLocaleString('sv-SE') +
+               ' tecken totalt]');
+    }
+
+    if (d.needle) {
+      out.push('');
+      out.push('Facit: ' + d.needle);
+    }
+
+    entries.forEach(function (e, i) {
+      out.push('');
+      out.push('## Svar ' + slotLabel(i) + ' — ' + e.model +
+               ' (' + settingsLine(e) + ')');
+      out.push('');
+      out.push(e.error ? '[fel: ' + e.error + ']' : (e.text || '[tomt svar]'));
+    });
+
+    out.push('');
+    out.push('## Bedömning');
+    out.push((preset && preset.review) || defaultReview);
+    out.push('');
+
+    return out.join('\n');
+  }
+
+  // navigator.clipboard only exists in a secure context. The dashboard is
+  // served over plain http from the pi, so on every device that matters it is
+  // undefined and the legacy path is the one that actually runs. Both can
+  // fail, hence the visible box as a floor.
+  function legacyCopy(text) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+
+    document.body.removeChild(ta);
+    return ok;
+  }
+
+  function showCopyFallback(text) {
+    els.copyFallback.hidden = false;
+    els.copyFallback.value = text;
+    els.copyFallback.focus();
+    els.copyFallback.select();
+    setBenchStatus('kunde inte nå urklipp – markera texten och kopiera själv', 'warn');
+  }
+
+  function copyReview() {
+    if (!lastBench || !(lastBench.entries || []).length) return;
+
+    const text = buildReview(lastBench);
+    els.copyFallback.hidden = true;
+
+    // Stay inside the click: an await before the copy loses the user gesture
+    // that both clipboard paths require.
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        setBenchStatus('kopierat · ' + text.length.toLocaleString('sv-SE') +
+                       ' tecken', 'live');
+      }, function () {
+        if (legacyCopy(text)) setBenchStatus('kopierat', 'live');
+        else showCopyFallback(text);
+      });
+      return;
+    }
+
+    if (legacyCopy(text)) {
+      setBenchStatus('kopierat · ' + text.length.toLocaleString('sv-SE') +
+                     ' tecken', 'live');
+    } else {
+      showCopyFallback(text);
+    }
+  }
+
+  /* ---------- manual grading ---------- */
+
+  function renderGrades(d) {
+    const entries = d.entries || [];
+    // Only once the run is over: mid-run there is no history record to write
+    // the verdict into, and half an answer is not something to judge.
+    const gradeable = !!d.run_id && d.state !== 'running' && d.state !== 'idle';
+
+    [[0, els.gradeRowA, els.btnPassA, els.btnFailA],
+     [1, els.gradeRowB, els.btnPassB, els.btnFailB]].forEach(function (g) {
+      const entry = entries[g[0]];
+      const show = gradeable && !!entry;
+
+      g[1].hidden = !show;
+      if (!show) return;
+
+      g[2].setAttribute('aria-pressed', String(entry.grade === 'pass'));
+      g[3].setAttribute('aria-pressed', String(entry.grade === 'fail'));
+    });
+
+    // Half an answer is not something to hand someone for judgement.
+    els.btnCopyReview.disabled = !entries.length || d.state === 'running';
+  }
+
+  function setGrade(index, grade) {
+    if (!lastBench || !lastBench.run_id) return;
+
+    const entries = lastBench.entries || [];
+    if (!entries[index]) return;
+
+    // Clicking the verdict it already has clears it - back to ungraded.
+    const next = entries[index].grade === grade ? null : grade;
+
+    fetch('/bench/grade', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        run_id: lastBench.run_id, index: index, grade: next,
+      }),
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error('bad status ' + r.status);
+        entries[index].grade = next;
+        applyBench(lastBench);
+        loadHistory();
+      })
+      .catch(function () {
+        setBenchStatus('kunde inte spara betyget', 'err');
+      });
+  }
+
+  /* ---------- history ---------- */
+
+  function loadHistory() {
+    return fetch('/bench/history?limit=25', { cache: 'no-store' })
+      .then(function (r) {
+        if (!r.ok) throw new Error('bad status ' + r.status);
+        return r.json();
+      })
+      .then(function (d) { renderHistory(d.runs || []); })
+      .catch(function () {
+        els.histNote.textContent = 'kunde inte läsa historiken';
+        els.histNote.className = 'bench-note err';
+      });
+  }
+
+  function renderHistory(runs) {
+    els.histBody.textContent = '';
+    els.histNote.textContent = runs.length
+      ? runs.length + ' körningar · klicka för att läsa svaren'
+      : 'tom';
+    els.histNote.className = 'bench-note';
+
+    if (!runs.length) {
+      const tr = document.createElement('tr');
+      const td = document.createElement('td');
+      td.colSpan = 9;
+      td.className = 'empty';
+      td.textContent = 'inga körningar sparade';
+      tr.appendChild(td);
+      els.histBody.appendChild(tr);
+      return;
+    }
+
+    runs.forEach(function (run) {
+      const entries = run.entries || [];
+      const tr = document.createElement('tr');
+      tr.className = 'hist';
+
+      const when = new Date((run.ts || 0) * 1000);
+      tr.appendChild(cell(when.toLocaleString('sv-SE', {
+        month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit',
+      })));
+      tr.appendChild(cell(run.prompt_key));
+
+      [0, 1].forEach(function (i) {
+        const e = entries[i];
+        tr.appendChild(cell(e ? e.model : null));
+        tr.appendChild(cell(e ? fmtTps((e.metrics || {}).tok_s) : null));
+      });
+
+      // Both slots' windows, since they no longer have to match.
+      tr.appendChild(cell(entries.map(function (e) {
+        const ctx = (e.options || {}).num_ctx;
+        return ctx == null ? 'def' : String(ctx);
+      }).join(' / ') || null));
+
+      const passes = entries.filter(function (e) { return e.pass != null; });
+      tr.appendChild(cell(
+        passes.length
+          ? passes.map(function (e) { return e.pass ? 'P' : 'F'; }).join('/')
+          : null,
+        passes.length && passes.some(function (e) { return !e.pass; })
+          ? 'fail' : null));
+
+      // The human verdict, kept in its own column so a measured result and a
+      // judged one never look like the same thing.
+      const graded = entries.filter(function (e) { return !!e.grade; });
+      tr.appendChild(cell(
+        graded.length
+          ? entries.map(function (e) {
+              return e.grade === 'pass' ? 'P' : (e.grade === 'fail' ? 'F' : '·');
+            }).join('/')
+          : null,
+        graded.some(function (e) { return e.grade === 'fail'; }) ? 'fail' : null));
+
+      // Re-reading an old run is the point of keeping the answers at all.
+      tr.addEventListener('click', function () { applyBench(run); });
+      els.histBody.appendChild(tr);
+    });
+  }
+
+  /* ---------- starting a run ---------- */
+
+  function benchRun() {
+    const slots = currentSlots();
+
+    if (!slots.length) {
+      setBenchStatus('välj minst en modell', 'err');
+      return;
+    }
+
+    els.btnRun.disabled = true;
+    setBenchStatus('startar…', null);
+
+    fetch('/bench/run', {
+      method: 'POST',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slots: slots,
+        prompt_key: promptKey,
+        prompt: els.txtPrompt.value,
+      }),
+    })
+      .then(function (r) {
+        return r.json().then(function (body) {
+          return { ok: r.ok, body: body };
+        });
+      })
+      .then(function (res) {
+        if (!res.ok) {
+          setBenchStatus(res.body.error || 'kunde inte starta', 'err');
+          updateRunEnabled();
+          return;
+        }
+        // Clear the previous run's answers so a failed start cannot look like
+        // it produced the output still sitting in the panes.
+        setResp(els.respA, '', false);
+        setResp(els.respB, '', false);
+        startBenchPoll();
+        benchTick();
+      })
+      .catch(function () {
+        setBenchStatus('kunde inte nå pi:n', 'err');
+        updateRunEnabled();
+      });
+  }
+
+  /* ---------- config tabs, shared plumbing ----------
+     Two tabs now edit settings that live on the jetson - the deskbuddy's
+     thresholds and the led ring's - and the pi forwards both endpoints
+     verbatim. They are the same job: read a config with its ranges and
+     defaults, build number fields from them, post changes, and redraw from
+     whatever came back. The specifics differ; the traffic does not. */
+
+  function fmtNum(v) {
+    if (v == null) return '–';
+    return Number.isInteger(v) ? String(v) : String(Number(v.toFixed(2)));
+  }
+
+  // Neither page nor pi knows the ranges - the jetson does, and it sends them
+  // with the config. Printing them under each field is what keeps a refused
+  // value from being a surprise.
+  function buildFields(container, store, fields, limits, config, prefix) {
+    container.textContent = '';
+    Object.keys(store).forEach(function (k) { delete store[k]; });
+
+    fields.forEach(function (f) {
+      if (!(f.key in config)) return;
+
+      const lim = limits[f.key] || [];
+      const wrap = document.createElement('div');
+      wrap.className = 'ctl';
+
+      const label = document.createElement('label');
+      label.htmlFor = prefix + f.key;
+      label.textContent = f.label + (f.unit ? ' (' + f.unit + ')' : '');
+      wrap.appendChild(label);
+
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.id = prefix + f.key;
+      input.step = String(f.step);
+      if (lim.length === 2) { input.min = String(lim[0]); input.max = String(lim[1]); }
+      input.value = fmtNum(config[f.key]);
+      wrap.appendChild(input);
+
+      if (lim.length === 2) {
+        const hint = document.createElement('div');
+        hint.className = 'bench-note';
+        hint.textContent = 'tillåtet ' + fmtNum(lim[0]) + '–' + fmtNum(lim[1]);
+        wrap.appendChild(hint);
+      }
+
+      store[f.key] = input;
+      container.appendChild(wrap);
+    });
+  }
+
+  function syncFields(store, config) {
+    Object.keys(store).forEach(function (key) {
+      if (key in config) syncControl(store[key], fmtNum(config[key]));
+    });
+  }
+
+  function legendRow(label, when) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    const k = document.createElement('span');
+    k.className = 'k';
+    k.textContent = label;
+    const v = document.createElement('span');
+    v.className = 'v';
+    v.textContent = when;
+    row.appendChild(k);
+    row.appendChild(v);
+    return row;
+  }
+
+  /* One client per endpoint. `saving` is public because the 1 Hz poll has to
+     know not to yank a select out from under somebody who is mid-change. */
+  function makeConfigClient(path, hooks) {
+    const client = { saving: false };
+
+    client.load = function () {
+      hooks.note('läser inställningar från jetson…');
+      return fetch(path, { cache: 'no-store' })
+        .then(function (r) {
+          return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+        })
+        .then(function (res) {
+          if (!res.ok || res.body.error) {
+            hooks.fail(res.body.error || 'kunde inte läsa inställningarna');
+            return;
+          }
+          hooks.apply(res.body);
+          hooks.note('');
+        })
+        .catch(function () { hooks.fail('kunde inte nå pi:n'); });
+    };
+
+    client.post = function (payload, okText) {
+      if (client.saving) return Promise.resolve();
+      client.saving = true;
+      hooks.note('sparar…');
+
+      return fetch(path, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      })
+        .then(function (r) {
+          return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+        })
+        .then(function (res) {
+          client.saving = false;
+          if (!res.ok || res.body.error) {
+            hooks.note(res.body.error || 'kunde inte spara', 'err');
+            return;
+          }
+
+          hooks.apply(res.body);
+
+          // The proxy answers with what it took and what it threw away, so a
+          // value that never landed says so here instead of silently
+          // reverting to the old one.
+          const rejected = res.body.rejected || {};
+          const names = Object.keys(rejected);
+          if (names.length) {
+            hooks.note('avvisat: ' + names.map(function (k) {
+              return k + ' (' + rejected[k] + ')';
+            }).join(', '), 'warn');
+          } else if (res.body.warning) {
+            hooks.note(res.body.warning, 'warn');
+          } else {
+            hooks.note(okText || 'sparat', 'live');
+          }
+        })
+        .catch(function () {
+          client.saving = false;
+          hooks.note('kunde inte nå pi:n', 'err');
+        });
+    };
+
+    return client;
+  }
+
+  function noteSetter(node) {
+    return function (text, cls) {
+      node.textContent = text;
+      node.className = 'bench-note' + (cls ? ' ' + cls : '');
+    };
+  }
+
+  /* ---------- deskbuddy ----------
+     A view onto another machine's config that never keeps its own copy: every
+     save comes back with what was actually applied and what was refused, and
+     that response is what the fields are redrawn from. */
+
+  const FACE_MODE_LABEL = { hybrid: 'HYBRID', on: 'ALLTID PÅ', off: 'ALLTID AV' };
+
+  const FACE_MODE_TEXT = {
+    hybrid: 'ansiktet är skärmsläckare – dashboarden på oled:en tar över när ollama jobbar',
+    on: 'ansiktet visas alltid – siffrorna på oled:en visas aldrig',
+    off: 'oled:en visar alltid siffrorna – ansiktet visas aldrig',
+  };
+
+  const MOOD_SV = {
+    neutral: 'neutral', bored: 'uttråkad', hot: 'het', sleep: 'sover',
+    waking: 'vaknar', excited: 'exalterad', straining: 'ansträngd',
+  };
+
+  // Everything the face reacts to, in the order it is worth reading them.
+  // Anything the proxy publishes that is missing here still round-trips - it
+  // just does not get a field, which is what keeps this page usable against a
+  // proxy that has grown a knob this file has not heard of.
+  const FACE_FIELDS = [
+    { key: 'grace_s', label: 'dashboard kvar efter aktivitet', unit: 's', step: 1 },
+    { key: 'wake_hold_s', label: 'ögonen kvar efter uppvaknande', unit: 's', step: 1 },
+    { key: 'bored_after_s', label: 'uttråkad efter tystnad', unit: 's', step: 5 },
+    { key: 'yawn_below_s', label: 'gäspar när urladdning är närmare än', unit: 's', step: 5 },
+    { key: 'yawn_every_s', label: 'gäspar som mest var', unit: 's', step: 1 },
+    { key: 'gpu_hot_c', label: 'het gpu vid', unit: '°C', step: 1 },
+    { key: 'tps_high', label: 'exalterad vid', unit: 'tok/s', step: 0.5 },
+    { key: 'tps_low', label: 'ansträngd vid', unit: 'tok/s', step: 0.5 },
+  ];
+
+  const faceInputs = {};
+  let faceLoaded = false;
+  let faceDefaults = {};
+
+  const setFaceNote = noteSetter(els.faceNote);
+
+  function renderFaceLegend(config) {
+    const rows = [
+      ['sleep', 'inget i vram'],
+      ['waking', 'en förfrågan kommer in'],
+      ['neutral', 'modell laddad, inget särskilt'],
+      ['bored', 'tyst i ' + fmtNum(config.bored_after_s) + ' s'],
+      ['excited', '≥ ' + fmtNum(config.tps_high) + ' tok/s'],
+      ['straining', '≤ ' + fmtNum(config.tps_low) + ' tok/s'],
+      ['hot', 'gpu ≥ ' + fmtNum(config.gpu_hot_c) + ' °C (slår allt annat)'],
+    ];
+
+    els.faceLegend.textContent = '';
+    rows.forEach(function (r) {
+      els.faceLegend.appendChild(legendRow(MOOD_SV[r[0]] || r[0], r[1]));
+    });
+
+    const yawn = document.createElement('div');
+    yawn.className = 'bench-note';
+    yawn.style.marginTop = '10px';
+    yawn.textContent = 'gäspar var ' + fmtNum(config.yawn_every_s) + ':e sekund när '
+      + 'modellen laddas ur om mindre än ' + fmtNum(config.yawn_below_s) + ' s';
+    els.faceLegend.appendChild(yawn);
+  }
+
+  function faceEnabled(on) {
+    els.btnFaceSave.disabled = !on;
+    els.btnFaceReset.disabled = !on;
+  }
+
+  function applyFaceConfig(body) {
+    const config = body.config || {};
+    if (!faceLoaded) {
+      buildFields(els.faceFields, faceInputs, FACE_FIELDS,
+                  body.limits || {}, config, 'face_');
+      if (body.defaults) faceDefaults = body.defaults;
+      faceLoaded = true;
+      faceEnabled(true);
+    } else {
+      syncFields(faceInputs, config);
+    }
+    renderFaceLegend(config);
+    if (config.mode) {
+      syncControl(els.selFaceMode, config.mode);
+      els.faceModeNote.textContent = FACE_MODE_TEXT[config.mode] || '';
+    }
+  }
+
+  function faceFailed(text) {
+    faceLoaded = false;
+    faceEnabled(false);
+    els.faceFields.textContent = '';
+    setFaceNote(text, 'err');
+  }
+
+  const faceClient = makeConfigClient('/face_config', {
+    note: setFaceNote, apply: applyFaceConfig, fail: faceFailed,
+  });
+
+  const loadFaceConfig = faceClient.load;
+  const postFaceConfig = faceClient.post;
+
+  function faceSave() {
+    const payload = {};
+    Object.keys(faceInputs).forEach(function (key) {
+      const v = parseFloat(faceInputs[key].value);
+      if (!isNaN(v)) payload[key] = v;
+    });
+    if (!Object.keys(payload).length) {
+      setFaceNote('inget att spara', 'warn');
+      return;
+    }
+    postFaceConfig(payload, 'sparat på jetson');
+  }
+
+  // Thresholds only: the display mode is a separate decision and resetting the
+  // numbers should not also switch the screen back to hybrid.
+  function faceReset() {
+    const payload = {};
+    FACE_FIELDS.forEach(function (f) {
+      if (f.key in faceDefaults) payload[f.key] = faceDefaults[f.key];
+    });
+    if (!Object.keys(payload).length) {
+      setFaceNote('inga standardvärden att återgå till', 'warn');
+      return;
+    }
+    postFaceConfig(payload, 'återställt till standard');
+  }
+
+  // Live state, off the 1 Hz /data poll - /stats carries the mood, the config
+  // the proxy is actually running on, and which screen it drew last.
+  function faceLive(otop) {
+    const face = otop && otop.face;
+    if (!face) {
+      els.faceMoodNow.textContent = '–';
+      els.faceModeNow.textContent = '–';
+      els.faceScreen.textContent = otop ? 'ingen ansiktsdata' : 'oled_proxy nere';
+      return;
+    }
+
+    const mood = face.mood || '–';
+    els.faceMoodNow.textContent = (MOOD_SV[mood] || mood) + ' · ' + mood;
+
+    const mode = (face.config || {}).mode;
+    els.faceModeNow.textContent = mode ? (FACE_MODE_LABEL[mode] || mode) : '–';
+    els.faceScreen.textContent = face.screen === 'stats' ? 'siffror'
+                               : (face.screen === 'face' ? 'ansikte' : '–');
+
+    // Somebody could have changed the mode from another browser, or the proxy
+    // could have been restarted onto the saved value - the jetson is the truth.
+    if (mode && !faceClient.saving) {
+      syncControl(els.selFaceMode, mode);
+      els.faceModeNote.textContent = FACE_MODE_TEXT[mode] || '';
+    }
+  }
+
+  /* ---------- led ring ----------
+     Ten WS2812Bs in a circle in the roof of the rack. Same arrangement as the
+     deskbuddy: the scenes and their thresholds live on the jetson next to the
+     render loop, /led_config is a pass-through, and this tab is a view onto
+     it. What is extra here is the ring drawing - the strip is on the ceiling
+     of a rack that is usually not in front of you. */
+
+  const LED_MODE_LABEL = {
+    auto: 'AUTO', thermal: 'TERMOMETER', static: 'LAMPA', off: 'AV',
+  };
+
+  const LED_MODE_TEXT = {
+    auto: 'ringen följer maskinen – samma ordning som ansiktet: värme först, sedan tok/s, sedan tystnad',
+    thermal: 'ringen är en mätare – hur långt runt den lyser är gpu-temperaturen',
+    static: 'ringen är en vanlig lampa i en fast färg',
+    off: 'ringen är släckt – strippen skrivs aktivt svart, inte bara lämnad',
+  };
+
+  const SCENE_SV = {
+    sleep: 'sover', waking: 'vaknar', neutral: 'neutral', bored: 'uttråkad',
+    loading: 'laddar modell', generating: 'genererar', hot: 'het',
+    thermal: 'termometer', static: 'lampa', off: 'av',
+  };
+
+  // Mode, brightness and the lamp hue have their own controls above, so they
+  // are deliberately absent here - one setting with two widgets is one widget
+  // showing the wrong value.
+  const LED_FIELDS = [
+    { key: 'sleep_brightness', label: 'ljusstyrka när den sover', unit: '%', step: 1 },
+    { key: 'spin_s', label: 'varvtid', unit: 's', step: 0.1 },
+    { key: 'comet_len', label: 'kometsvans', unit: 'leds', step: 1 },
+    { key: 'origin_deg', label: 'första ledens plats', unit: '°', step: 5 },
+    { key: 'reverse', label: 'omvänd riktning', unit: '0/1', step: 1 },
+    { key: 'tps_high', label: 'snabb och cyan vid', unit: 'tok/s', step: 0.5 },
+    { key: 'tps_low', label: 'långsam och röd vid', unit: 'tok/s', step: 0.5 },
+    { key: 'gpu_hot_c', label: 'het gpu vid', unit: '°C', step: 1 },
+    { key: 'bored_after_s', label: 'uttråkad efter tystnad', unit: 's', step: 5 },
+    { key: 'static_sat', label: 'lampans mättnad', unit: '%', step: 5 },
+    { key: 'thermal_min_c', label: 'mätarens botten', unit: '°C', step: 1 },
+    { key: 'thermal_max_c', label: 'mätarens topp', unit: '°C', step: 1 },
+    { key: 'max_ma', label: 'strömtak', unit: 'mA', step: 25 },
+  ];
+
+  const LED_COUNT = 10;
+  const LED_GAMMA = 2.2;        // matches led_ring.GAMMA on the jetson
+
+  const ledInputs = {};
+  let ledLoaded = false;
+  let ledDefaults = {};
+  let ledConfig = {};
+  // What ⏻ turns back on. Whatever it was before somebody hit off, so the
+  // button is a light switch rather than a way of losing your mode.
+  let ledLastOnMode = 'auto';
+
+  const setLedNote = noteSetter(els.ledNote);
+
+  /* --- the ring drawing --- */
+
+  const ledDots = [];
+
+  // Plan view, seen from above through the roof: 0° is the far side of the
+  // rack and the angle grows clockwise, which is what you get if you stand in
+  // front of it and point at the LEDs in order.
+  function ledPoint(angleDeg, radius) {
+    const rad = (angleDeg - 90) * Math.PI / 180;
+    return [radius * Math.cos(rad), radius * Math.sin(rad)];
+  }
+
+  // The same geometry oled_proxy's Ring.pixel_angle() uses. Duplicated rather
+  // than published per pixel because it is two lines of arithmetic and it lets
+  // origin_deg and reverse be seen turning the picture as you change them.
+  function ledAngle(i, config) {
+    const origin = Number(config.origin_deg) || 0;
+    let a = i * (360 / LED_COUNT) + origin;
+    if (Number(config.reverse)) a = origin * 2 - a;
+    return ((a % 360) + 360) % 360;
+  }
+
+  function buildRing() {
+    const svg = els.ledRing;
+    const NS = 'http://www.w3.org/2000/svg';
+    svg.textContent = '';
+    ledDots.length = 0;
+
+    const rim = document.createElementNS(NS, 'circle');
+    rim.setAttribute('cx', '0');
+    rim.setAttribute('cy', '0');
+    rim.setAttribute('r', '40');
+    rim.setAttribute('class', 'rim');
+    svg.appendChild(rim);
+
+    for (let i = 0; i < LED_COUNT; i++) {
+      const dot = document.createElementNS(NS, 'circle');
+      dot.setAttribute('r', '6');
+      dot.setAttribute('class', 'led');
+      svg.appendChild(dot);
+      ledDots.push(dot);
+    }
+
+    const label = document.createElementNS(NS, 'text');
+    label.setAttribute('x', '0');
+    label.setAttribute('y', '2');
+    label.setAttribute('text-anchor', 'middle');
+    label.setAttribute('class', 'idx');
+    label.textContent = 'sett uppifrån';
+    svg.appendChild(label);
+  }
+
+  function drawRing(pixels, config) {
+    if (!ledDots.length) buildRing();
+
+    for (let i = 0; i < LED_COUNT; i++) {
+      const dot = ledDots[i];
+      const pt = ledPoint(ledAngle(i, config || {}), 40);
+      dot.setAttribute('cx', pt[0].toFixed(2));
+      dot.setAttribute('cy', pt[1].toFixed(2));
+
+      // The proxy sends linear light levels, because that is what the LED
+      // driver wants; a screen expects gamma-encoded ones and applies its own
+      // curve after that. Without undoing it here a lit ring draws as black.
+      const px = (pixels && pixels[i]) || [0, 0, 0];
+      const shown = px.map(function (c) {
+        return Math.round(255 * Math.pow(c / 255, 1 / LED_GAMMA));
+      });
+      const rgb = 'rgb(' + shown[0] + ',' + shown[1] + ',' + shown[2] + ')';
+      dot.setAttribute('fill', rgb);
+      // The glow scales with the pixel, so a dim breathing ring does not get
+      // drawn with the same halo as a comet head.
+      const lum = (shown[0] + shown[1] + shown[2]) / 765;
+      dot.style.filter = lum > 0.02
+        ? 'drop-shadow(0 0 ' + (2 + 6 * lum).toFixed(1) + 'px ' + rgb + ')'
+        : 'none';
+    }
+  }
+
+  /* --- config --- */
+
+  function hueSwatch(hue, sat) {
+    return 'hsl(' + (Number(hue) || 0) + ', ' + (Number(sat) || 0) + '%, 50%)';
+  }
+
+  function renderLedLegend(config) {
+    const rows = [
+      ['sleep', 'inget i vram – blå andning, ' + fmtNum(config.sleep_brightness) + ' %'],
+      ['waking', 'en förfrågan kommer in – ett varv runt taket'],
+      ['loading', 'modellen laddas – gul komet'],
+      ['generating', 'tokens flödar – färg och fart följer tok/s'],
+      ['neutral', 'modell laddad, inget särskilt – grön dyning'],
+      ['bored', 'tyst i ' + fmtNum(config.bored_after_s) + ' s – en svag prick vandrar'],
+      ['hot', 'gpu ≥ ' + fmtNum(config.gpu_hot_c) + ' °C – röd puls (slår allt annat)'],
+    ];
+
+    els.ledLegend.textContent = '';
+    rows.forEach(function (r) {
+      els.ledLegend.appendChild(legendRow(SCENE_SV[r[0]] || r[0], r[1]));
+    });
+
+    const note = document.createElement('div');
+    note.className = 'bench-note';
+    note.style.marginTop = '10px';
+    note.textContent = 'kometen snurrar ett varv på ' + fmtNum(config.spin_s)
+      + ' s vid ' + fmtNum(config.tps_low) + ' tok/s och nästan fem gånger '
+      + 'snabbare vid ' + fmtNum(config.tps_high) + ' tok/s';
+    els.ledLegend.appendChild(note);
+  }
+
+  function ledEnabled(on) {
+    els.btnLedSave.disabled = !on;
+    els.btnLedReset.disabled = !on;
+  }
+
+  function applyLedConfig(body) {
+    const config = body.config || {};
+    ledConfig = config;
+
+    if (!ledLoaded) {
+      buildFields(els.ledFields, ledInputs, LED_FIELDS,
+                  body.limits || {}, config, 'led_');
+      if (body.defaults) ledDefaults = body.defaults;
+      ledLoaded = true;
+      ledEnabled(true);
+    } else {
+      syncFields(ledInputs, config);
+    }
+
+    renderLedLegend(config);
+    syncLedControls(config);
+    drawRing(null, config);
+  }
+
+  function syncLedControls(config) {
+    if (config.mode) {
+      syncControl(els.selLedMode, config.mode);
+      els.ledModeNote.textContent = LED_MODE_TEXT[config.mode] || '';
+      els.btnLedPower.setAttribute('aria-pressed', String(config.mode !== 'off'));
+      if (config.mode !== 'off') ledLastOnMode = config.mode;
+      // The lamp colour only means anything in lamp mode.
+      els.ctlLedColor.hidden = config.mode !== 'static';
+    }
+
+    if (config.brightness != null) {
+      syncControl(els.rngLedBright, String(Math.round(config.brightness)));
+      els.rngLedBrightVal.textContent = fmtNum(config.brightness);
+    }
+    if (config.static_hue != null) {
+      syncControl(els.rngLedHue, String(Math.round(config.static_hue)));
+      els.rngLedHueVal.textContent = fmtNum(config.static_hue);
+      els.ledSwatch.style.background = hueSwatch(config.static_hue,
+                                                 config.static_sat);
+    }
+  }
+
+  function ledFailed(text) {
+    ledLoaded = false;
+    ledEnabled(false);
+    els.ledFields.textContent = '';
+    setLedNote(text, 'err');
+  }
+
+  const ledClient = makeConfigClient('/led_config', {
+    note: setLedNote, apply: applyLedConfig, fail: ledFailed,
+  });
+
+  const loadLedConfig = ledClient.load;
+
+  function ledSave() {
+    const payload = {};
+    Object.keys(ledInputs).forEach(function (key) {
+      const v = parseFloat(ledInputs[key].value);
+      if (!isNaN(v)) payload[key] = v;
+    });
+    if (!Object.keys(payload).length) {
+      setLedNote('inget att spara', 'warn');
+      return;
+    }
+    ledClient.post(payload, 'sparat på jetson');
+  }
+
+  // Numbers only, like the deskbuddy's reset: putting the mode back to auto
+  // would switch the light on for somebody who only wanted the defaults back.
+  function ledReset() {
+    const payload = {};
+    LED_FIELDS.forEach(function (f) {
+      if (f.key in ledDefaults) payload[f.key] = ledDefaults[f.key];
+    });
+    if (!Object.keys(payload).length) {
+      setLedNote('inga standardvärden att återgå till', 'warn');
+      return;
+    }
+    ledClient.post(payload, 'återställt till standard');
+  }
+
+  const LED_DRIVER_TEXT = { spi: 'spi – tänd', none: 'ingen utgång' };
+
+  // Live state off the 1 Hz /data poll. The pixels are what the strip was
+  // actually given, so this is a sample of the ceiling rather than a second
+  // guess at what it should be showing.
+  function ledLive(otop) {
+    const led = otop && otop.led;
+    if (!led) {
+      els.ledScene.textContent = '–';
+      els.ledDriver.textContent = otop ? 'ingen led-data' : 'oled_proxy nere';
+      els.ledPower.textContent = '–';
+      drawRing(null, ledConfig);
+      return;
+    }
+
+    const scene = led.scene || '–';
+    els.ledScene.textContent = (SCENE_SV[scene] || scene) + ' · ' + scene;
+    els.ledDriver.textContent = LED_DRIVER_TEXT[led.driver] || led.driver || '–';
+    els.ledDriver.style.color = led.driver === 'spi' ? '' : 'var(--amber)';
+
+    // Only worth a line when it is actually biting - otherwise it is noise.
+    const scale = led.power_scale == null ? 1 : led.power_scale;
+    els.ledPower.textContent = scale < 0.999
+      ? 'dämpar till ' + Math.round(scale * 100) + ' %'
+      : 'inom ' + fmtNum((led.config || {}).max_ma) + ' mA';
+    els.ledPower.style.color = scale < 0.999 ? 'var(--amber)' : '';
+
+    els.ledError.textContent = led.driver_error || '';
+    els.ledError.className = 'bench-note' + (led.driver_error ? ' err' : '');
+
+    drawRing(led.pixels, led.config || ledConfig);
+
+    // Somebody could have changed this from another browser, or the proxy
+    // could have restarted onto the saved value - the jetson is the truth.
+    // The number fields are deliberately not touched here: they are a form you
+    // are part way through filling in, and having a poll overwrite an edit you
+    // had not saved yet is worse than showing a stale value for a moment.
+    if (led.config && !ledClient.saving) {
+      ledConfig = led.config;
+      syncLedControls(led.config);
+    }
+  }
+
+  /* ---------- unload model ---------- */
+
+  let unloading = false;
+
+  function setUnloadNote(text, cls) {
+    els.unloadNote.textContent = text;
+    els.unloadNote.className = 'bench-note' + (cls ? ' ' + cls : '');
+  }
+
+  function unloadModels() {
+    unloading = true;
+    els.btnUnload.disabled = true;
+    setUnloadNote('laddar ur…');
+
+    fetch('/ollama/unload', { method: 'POST', cache: 'no-store' })
+      .then(function (r) {
+        return r.json().then(function (body) { return { ok: r.ok, body: body }; });
+      })
+      .then(function (res) {
+        unloading = false;
+        if (!res.ok || res.body.error) {
+          setUnloadNote(res.body.error || 'kunde inte ladda ur', 'err');
+          return;
+        }
+        const names = res.body.unloaded || [];
+        setUnloadNote(names.length ? 'urladdad: ' + names.join(', ')
+                                   : 'inget att ladda ur', 'live');
+      })
+      .catch(function () {
+        unloading = false;
+        setUnloadNote('kunde inte nå pi:n', 'err');
+      });
+  }
+
+  /* ---------- tabs ---------- */
+
+  const TABS = ['dash', 'face', 'led', 'bench'];
+  const TAB_HASH = { dash: '', face: '#face', led: '#led', bench: '#bench' };
+
+  function tabFromHash() {
+    if (location.hash === '#bench') return 'bench';
+    if (location.hash === '#face') return 'face';
+    if (location.hash === '#led') return 'led';
+    return 'dash';
+  }
+
+  function showTab(name) {
+    TABS.forEach(function (t) {
+      const view = els['view' + t[0].toUpperCase() + t.slice(1)];
+      const tab = els['tab' + t[0].toUpperCase() + t.slice(1)];
+      view.hidden = t !== name;
+      tab.setAttribute('aria-selected', String(t === name));
+    });
+
+    if (name === 'bench' && !modelsLoaded && jetsonOnline) loadModels();
+    // Read once per visit, not on a timer: the live figures come off /data
+    // anyway, and this is the only thing that needs the limits and defaults.
+    if (name === 'face' && !faceLoaded) loadFaceConfig();
+    if (name === 'led' && !ledLoaded) loadLedConfig();
+  }
+
+  /* ---------- service restart ---------- */
+
+  const RESTART_ARM_MS = 5000;
+  const RESTART_WATCH_MS = 45000;
+
+  let armedRestart = null;
+  let armTimer = null;
+  let piStarted = null;       // last pi.started seen
+  let piWatchFrom = null;     // the value at the moment a restart was asked for
+  let piWatchUntil = 0;
+
+  function setRestartNote(text, cls) {
+    els.restartNote.textContent = text;
+    els.restartNote.className = 'bench-note' + (cls ? ' ' + cls : '');
+  }
+
+  function restartBtn(target) {
+    return target === 'pi' ? els.btnRestartPi : els.btnRestartJetson;
+  }
+
+  function disarmRestart() {
+    if (armTimer) { clearTimeout(armTimer); armTimer = null; }
+    if (!armedRestart) return;
+
+    const btn = restartBtn(armedRestart);
+    btn.textContent = armedRestart === 'pi' ? '↻ PI' : '↻ JETSON';
+    btn.className = 'btn small';
+    armedRestart = null;
+  }
+
+  // Two steps on purpose. Both of these interrupt something real - one takes
+  // the dashboard down, the other kills whatever the Jetson is generating -
+  // and a stray tap on a phone should not be enough to do either.
+  function askRestart(target) {
+    if (armedRestart === target) {
+      disarmRestart();
+      fireRestart(target);
+      return;
+    }
+
+    disarmRestart();
+    armedRestart = target;
+
+    const btn = restartBtn(target);
+    btn.textContent = 'BEKRÄFTA?';
+    btn.className = 'btn small stop';
+
+    setRestartNote(target === 'pi'
+      ? 'startar om dashboarden – fläktarna regleras inte under omstarten'
+      : 'startar om oled-proxyn – pågående inferens avbryts', 'warn');
+
+    armTimer = setTimeout(function () {
+      disarmRestart();
+      setRestartNote('');
+    }, RESTART_ARM_MS);
+  }
+
+  function fireRestart(target) {
+    setRestartNote('startar om…', null);
+
+    if (target === 'pi') {
+      // Nothing comes back from a process that is killing itself, so watch the
+      // start timestamp instead of the response.
+      piWatchFrom = piStarted;
+      piWatchUntil = piStarted == null ? 0 : Date.now() + RESTART_WATCH_MS;
+    }
+
+    fetch('/restart/' + target, { method: 'POST', cache: 'no-store' })
+      .then(function (r) {
+        if (r.ok) {
+          if (target === 'jetson') setRestartNote('oled_proxy omstartad', 'live');
+          return;
+        }
+        return r.json().then(function (body) {
+          piWatchUntil = 0;
+          setRestartNote(body.error || 'omstarten misslyckades', 'err');
+        });
+      })
+      .catch(function () {
+        // The pi cutting the connection mid-response lands here, and that is
+        // the expected path rather than a failure - the timestamp decides.
+        if (target !== 'pi') setRestartNote('kunde inte nå pi:n', 'err');
+      });
+  }
+
+  function watchPiRestart(started) {
+    if (!piWatchUntil) {
+      if (started != null) piStarted = started;
+      return;
+    }
+
+    if (started != null && piWatchFrom != null && started !== piWatchFrom) {
+      piWatchUntil = 0;
+      piStarted = started;
+      setRestartNote('pi omstartad', 'live');
+      return;
+    }
+
+    if (Date.now() > piWatchUntil) {
+      piWatchUntil = 0;
+      setRestartNote('pi:n startade inte om – saknas NOPASSWD-regeln?', 'err');
+    }
+
+    if (started != null) piStarted = started;
+  }
+
+  /* ---------- polling ---------- */
+
+  function poll() {
+    fetch('/data', { cache: 'no-store' })
+      .then(function (res) {
+        if (!res.ok) throw new Error('bad status ' + res.status);
+        return res.json();
+      })
+      .then(function (d) {
+        setDot(els.dotPi, els.txtPi, true, 'pi online');
+        render(d);
+        benchJetson(d.jetson);
+        watchPiRestart((d.pi || {}).started);
+      })
+      .catch(function () {
+        setDot(els.dotPi, els.txtPi, false, 'pi offline');
+        setDot(els.dotJetson, els.txtJetson, false, 'jetson');
+        setDot(els.dotOtop, els.txtOtop, false, 'otop');
+        benchJetson(null);
+        // Keep the deadline ticking while the pi is down mid-restart.
+        watchPiRestart(null);
+      });
+  }
+
+  /* ---------- control wiring ---------- */
+
+  function send(path) {
+    return fetch(path, { cache: 'no-store' }).catch(function () {});
+  }
+
+  els.selMode.addEventListener('change', function () {
+    send('/set_mode/' + encodeURIComponent(this.value)).then(poll);
+  });
+  els.selSensor.addEventListener('change', function () {
+    send('/set_sensor/' + encodeURIComponent(this.value)).then(poll);
+  });
+  els.selJetson.addEventListener('change', function () {
+    send('/toggle_jetson/' + encodeURIComponent(this.value)).then(poll);
+  });
+
+  els.rngDuty.addEventListener('pointerdown', function () { dragging = true; });
+  els.rngDuty.addEventListener('pointerup', function () { dragging = false; });
+  els.rngDuty.addEventListener('input', function () {
+    els.rngDutyVal.textContent = this.value;
+    send('/set_duty/' + encodeURIComponent(this.value));
+  });
+  els.rngDuty.addEventListener('change', function () {
+    dragging = false;
+    send('/set_duty/' + encodeURIComponent(this.value)).then(poll);
+  });
+
+  /* ---------- benchmark wiring ---------- */
+
+  // Setting the hash to '' fires no hashchange in every browser, so the dash
+  // tab switches itself; the other two ride the event.
+  els.tabDash.addEventListener('click', function () { location.hash = ''; showTab('dash'); });
+  els.tabFace.addEventListener('click', function () { location.hash = TAB_HASH.face; });
+  els.tabLed.addEventListener('click', function () { location.hash = TAB_HASH.led; });
+  els.tabBench.addEventListener('click', function () { location.hash = TAB_HASH.bench; });
+  window.addEventListener('hashchange', function () { showTab(tabFromHash()); });
+
+  /* ---------- deskbuddy wiring ---------- */
+
+  els.selFaceMode.addEventListener('change', function () {
+    postFaceConfig({ mode: this.value }, 'läge ändrat');
+  });
+  els.btnFaceSave.addEventListener('click', faceSave);
+  els.btnFaceReset.addEventListener('click', faceReset);
+  els.btnFaceReload.addEventListener('click', loadFaceConfig);
+
+  /* ---------- led ring wiring ---------- */
+
+  els.selLedMode.addEventListener('change', function () {
+    ledClient.post({ mode: this.value }, 'läge ändrat');
+  });
+
+  // A light switch: off, then back to whatever it was doing before.
+  els.btnLedPower.addEventListener('click', function () {
+    const on = els.btnLedPower.getAttribute('aria-pressed') === 'true';
+    ledClient.post({ mode: on ? 'off' : ledLastOnMode },
+                   on ? 'släckt' : 'tänd');
+  });
+
+  // Only the label follows the drag; the post waits for the release. A slider
+  // dragged across its range would otherwise be fifty round trips to the pi,
+  // each of which forwards to the jetson and writes led_config.json.
+  els.rngLedBright.addEventListener('input', function () {
+    els.rngLedBrightVal.textContent = this.value;
+  });
+  els.rngLedBright.addEventListener('change', function () {
+    ledClient.post({ brightness: Number(this.value) }, 'ljusstyrka ändrad');
+  });
+
+  els.rngLedHue.addEventListener('input', function () {
+    els.rngLedHueVal.textContent = this.value;
+    els.ledSwatch.style.background = hueSwatch(this.value, ledConfig.static_sat);
+  });
+  els.rngLedHue.addEventListener('change', function () {
+    ledClient.post({ static_hue: Number(this.value) }, 'färg ändrad');
+  });
+
+  els.btnLedSave.addEventListener('click', ledSave);
+  els.btnLedReset.addEventListener('click', ledReset);
+  els.btnLedReload.addEventListener('click', loadLedConfig);
+
+  els.btnUnload.addEventListener('click', unloadModels);
+
+  els.rngTempA.addEventListener('input', function () {
+    els.rngTempValA.textContent = Number(this.value).toFixed(1);
+  });
+  els.rngTempB.addEventListener('input', function () {
+    els.rngTempValB.textContent = Number(this.value).toFixed(1);
+  });
+
+  // The generated haystack is sized from the larger context window, so the
+  // preview has to follow both selects.
+  [els.selCtxA, els.selCtxB].forEach(function (sel) {
+    sel.addEventListener('change', function () {
+      if (promptKey === 'context') applyPromptKey('context');
+    });
+  });
+
+  // Running one model against itself at two settings is the point of having
+  // per-slot controls, and this is the two-click way to set that up.
+  els.btnCopyAB.addEventListener('click', function () {
+    els.selModelB.value = els.selModelA.value;
+    els.selCtxB.value = els.selCtxA.value;
+    els.rngTempB.value = els.rngTempA.value;
+    els.rngTempValB.textContent = Number(els.rngTempA.value).toFixed(1);
+  });
+
+  [[els.btnCodeA, 0], [els.btnCodeB, 1]].forEach(function (pair) {
+    pair[0].addEventListener('click', function () {
+      showCode[pair[1]] = !showCode[pair[1]];
+      this.setAttribute('aria-pressed', String(showCode[pair[1]]));
+      this.textContent = showCode[pair[1]] ? 'visa bild' : 'visa kod';
+      if (lastBench) applyBench(lastBench);
+    });
+  });
+
+  // Editing a preset makes it your prompt, not that preset any more - the
+  // buttons deselect rather than silently sending something else.
+  els.txtPrompt.addEventListener('input', function () {
+    const preset = presetByKey(promptKey);
+    if (preset && !preset.generated && this.value !== preset.text) {
+      applyPromptKey('custom');
+    }
+  });
+
+  els.btnRun.addEventListener('click', benchRun);
+
+  els.btnCancel.addEventListener('click', function () {
+    els.btnCancel.disabled = true;
+    setBenchStatus('avbryter…', 'warn');
+    fetch('/bench/cancel', { method: 'POST', cache: 'no-store' })
+      .catch(function () {})
+      .then(benchTick);
+  });
+
+  els.btnRestartPi.addEventListener('click', function () { askRestart('pi'); });
+  els.btnRestartJetson.addEventListener('click', function () { askRestart('jetson'); });
+
+  els.btnCopyReview.addEventListener('click', copyReview);
+
+  [[els.btnPassA, 0, 'pass'], [els.btnFailA, 0, 'fail'],
+   [els.btnPassB, 1, 'pass'], [els.btnFailB, 1, 'fail']].forEach(function (g) {
+    g[0].addEventListener('click', function () { setGrade(g[1], g[2]); });
+  });
+
+  els.btnHistClear.addEventListener('click', function () {
+    fetch('/bench/history/clear', { method: 'POST', cache: 'no-store' })
+      .catch(function () {})
+      .then(loadHistory);
+  });
+
+  poll();
+  setInterval(poll, 1000);
+
+  showTab(tabFromHash());
+  loadPrompts();
+  loadHistory();
+  // One unconditional read: a run started from another browser, or one that
+  // outlived a reload, is picked straight back up here.
+  benchTick();
+})();
+</script>
+</body>
+</html>

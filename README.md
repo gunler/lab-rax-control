@@ -2,7 +2,8 @@
 
 Fan control and monitoring for a small AI lab rack: a Raspberry Pi 3 regulating
 the case fans, and a Jetson Orin running Ollama. One CRT-styled dashboard,
-hosted by the Pi, shows both machines.
+hosted by the Pi, shows both machines. The Jetson also drives two displays of
+its own — a 128x64 OLED, and a ring of ten WS2812Bs in the rack ceiling.
 
 The design goal is that the fan controller keeps working when things break.
 Every data path has a fallback, and the dashboard shows in amber which one is
@@ -17,16 +18,18 @@ currently carrying the load.
 ```mermaid
 flowchart LR
     subgraph PI["Raspberry Pi 3 · LabRax"]
-        FLASK["lab_rax_control_v3.py<br/>Flask :5000"]
+        FLASK["lab_rax_control_v4.py<br/>Flask :5000"]
         FANS["PWM fans<br/>BCM 2 · BCM 3"]
         FLASK --> FANS
     end
 
     subgraph JET["Jetson Orin"]
-        PROXY["oled_proxy_v3.py"]
+        PROXY["oled_proxy_v4.py"]
         OLLAMA["Ollama :11434"]
         OLED["SH1106 OLED"]
+        RING["10x WS2812B<br/>ceiling ring"]
         PROXY --> OLED
+        PROXY -->|"SPI1 MOSI"| RING
         PROXY -->|"proxies :11435"| OLLAMA
     end
 
@@ -45,22 +48,31 @@ flowchart LR
 
 | File | Machine | Role |
 |---|---|---|
-| `lab_rax_control_v3.py` | Raspberry Pi 3 | Fan regulation, dashboard and benchmark on port 5000 |
-| `templates/index_v3.html` | Raspberry Pi 3 | The dashboard itself — must sit in `templates/` beside the script |
-| `oled_proxy_v3.py` | Jetson Orin | OLED display, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
+| `lab_rax_control_v4.py` | Raspberry Pi 3 | Fan regulation, dashboard and benchmark on port 5000 |
+| `templates/index_v4.html` | Raspberry Pi 3 | The dashboard itself — must sit in `templates/` beside the script |
+| `oled_proxy_v4.py` | Jetson Orin | OLED, LED ring, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
 | `oled_face.py` | Jetson Orin | The idle face drawn on the OLED. Imported by the proxy; deployed under its own name |
+| `led_ring.py` | Jetson Orin | The scenes shown on the ceiling ring. Imported by the proxy |
+| `ws2812_spi.py` | Jetson Orin | Turns a frame into the SPI bytes a WS2812B understands. Imported by the proxy |
+| `jetson_spi_pinmux.py` | Jetson Orin | Routes the header's SPI1 pads. Run from `oled_proxy.service` at every start — without it the ring is dark after a reboot |
+| `oled_proxy-spi-pinmux.conf` | Jetson Orin | The systemd drop-in that does that. Installed as `/etc/systemd/system/oled_proxy.service.d/spi-pinmux.conf` |
 | `ha_bridge.py` | Raspberry Pi 3 | Optional. Republishes `/data` to Home Assistant over MQTT |
 
-`lab_rax_control_v2.py` and `templates/index.html` are the previous version,
-still tracked and still working. They are the rollback: both machines can run
-either pair, and the v3 files add routes rather than changing the old ones.
-
-`oled_proxy_v3.py` sits in front of Ollama and counts tokens as they stream
+`oled_proxy_v4.py` sits in front of Ollama and counts tokens as they stream
 past, which is where the tokens/sec figures come from. It also keeps one
 `tegrastats` process running and publishes everything it reads.
 
-`lab_rax_control_v2.py`, `templates/index.html` and `oled_proxy_v2.py` are the
-previous versions and the rollback path.
+Every earlier version is still tracked and still deployable, which is what makes
+each upgrade a one-line change in a systemd unit rather than a leap:
+
+| Rollback pair | What you lose |
+|---|---|
+| `lab_rax_control_v3.py` + `templates/index_v3.html` + `oled_proxy_v3.py` | The LED ring. Everything else is identical |
+| `lab_rax_control_v2.py` + `templates/index.html` + `oled_proxy_v2.py` | The face and the benchmark too. Needs no `oled_face.py` alongside it |
+
+The v4 files add routes and a thread rather than changing anything the v3 ones
+did, so the two machines can be upgraded in either order — an older Pi simply
+never asks for `/led_config`, and an older proxy answers `404` when it does.
 
 ---
 
@@ -122,7 +134,8 @@ directly.
 Single file, no external dependencies — no CDN, no fonts, nothing to fetch. It
 works on a rack machine with no internet.
 
-Three tabs, `#`, `#face` and `#bench`, so a reload keeps the view you were on.
+Four tabs — `#`, `#face`, `#led` and `#bench` — so a reload keeps the view you
+were on.
 
 **DASHBOARD.** Tokens/sec with a sparkline, model and active link, all
 temperatures as ASCII gauges, Jetson CPU/GPU load with rolling history, unified
@@ -134,9 +147,13 @@ below.
 
 ![The Deskbuddy tab](docs/deskbuddy.png)
 
+**LED-STRIP.** The ceiling ring as it is right now, drawn from the frame the
+strip was actually given, plus its mode, an on/off switch, brightness, and every
+threshold and piece of geometry it uses. See below.
+
 **BENCHMARK.** See below.
 
-The 1 Hz poll runs on all three tabs — the fan controller is the thing that must
+The 1 Hz poll runs on all four tabs — the fan controller is the thing that must
 never go unobserved.
 
 ### Unloading a model
@@ -187,7 +204,7 @@ echo 'max ALL=(root) NOPASSWD: /usr/bin/systemctl restart oled_proxy.service' | 
 ```
 
 Unit names are `PI_SERVICE` and `JETSON_SERVICE` at the top of
-`lab_rax_control_v3.py` — change them there if yours differ.
+`lab_rax_control_v4.py` — change them there if yours differ.
 
 ---
 
@@ -197,7 +214,7 @@ Pick two downloaded models, run the same prompt through both and compare the
 answers and the numbers side by side.
 
 **Sequential, never concurrent.** Model A runs to completion, then model B.
-This is not a preference: `oled_proxy_v3.py` tracks one request at a time in a
+This is not a preference: `oled_proxy_v4.py` tracks one request at a time in a
 single `STATE["current"]` slot, so two overlapping runs would corrupt the
 tok/s measurement for both.
 
@@ -488,6 +505,290 @@ to 10; blinks stay visible down to there.
 
 ---
 
+## The LED ring
+
+Ten WS2812Bs glued in a circle in the roof of the LABRAX Mini, pointing down at
+the two machines. It is driven by the same proxy and off the same signals as the
+face, with the same precedence — heat first, then the token rate, then how long
+it has been quiet — because two status displays that disagree are worse than
+one.
+
+![Every scene the ring can show](docs/led_scenes.png)
+
+`docs/led_preview.gif` is the same set animated. Both come out of
+`preview_led.py`, which draws a plan view of the ceiling: the emitters, and the
+wash they throw on the roof panel, which is most of what you actually see.
+
+The strip is a *circle*, so the scenes are written in angles rather than pixel
+indices — a scene decides what colour belongs at a point on the ring and the
+geometry decides which LED that is. Rotating the whole picture is then one
+setting, which is what a ring glued down wherever the tape allowed needs.
+
+| Scene | Signal | Looks like |
+|---|---|---|
+| Asleep | `/api/ps` is empty | Deep blue, the whole ring breathing at about 12 a minute |
+| Waking | A request opens while asleep | One bright cyan lap of the ceiling |
+| Loading | Request open, no tokens yet | Amber comet, quick — nothing is known yet |
+| Generating | Tokens flowing | Comet whose hue and speed both ride tok/s: red and slow at `tps_low`, cyan and quick at `tps_high` |
+| Neutral | A model is resident, nothing happening | A slow green swell drifting round the ring |
+| Bored | Quiet for `bored_after_s`, model still resident | One dim dot wandering the ceiling |
+| Hot | GPU at or over `gpu_hot_c` | A slow red pulse on the whole ring |
+
+Deliberately a pulse and not a strobe: the hot scene can run for the length of a
+long generation, and a flashing light in a room stops being information long
+before it stops being unbearable.
+
+That is `auto` mode. The LED-STRIP tab can override it:
+
+| `mode` | The ring shows |
+|---|---|
+| `auto` | The table above |
+| `thermal` | A dial — how far round the ring lights is the GPU temperature, blue through red |
+| `static` | A plain lamp, one colour at one brightness |
+| `off` | Nothing. The strip is written black rather than left as it was |
+
+`thermal` exists because a ring in a ceiling is the one display here you can read
+from the doorway, so that mode spends the geometry on the number instead of on
+an animation. The partially-filled LED at the end of the arc is dimmed by the
+fraction it covers, which buys back most of the resolution ten pixels cost you.
+
+The tab draws the ring as it actually is: `/stats` publishes the ten RGB values
+the strip was last given, and the page paints those. It is a 1 Hz sample of a
+30 fps animation, so a spinning comet lands somewhere different every poll — but
+it is the real frame, not a second implementation of the animation in JavaScript
+that would need keeping in step.
+
+### Wiring
+
+The Jetson has no PWM-plus-DMA path to a header pin the way a Pi does, and
+bit-banging 800 kHz from Python is hopeless — one scheduler hiccup mid-frame is
+a strip full of random colours. So the frame is pre-rendered into SPI bytes and
+handed to the SPI controller in a single write, **four SPI bits per LED bit at
+3.2 MHz**. Ten LEDs is 168 bytes; the controller clocks it out on its own and
+nothing in Python has to be on time.
+
+Every tutorial uses three bits at 2.4 MHz instead. It hits the same 1.25 µs
+period with less data, and it was tried here first — it puts the one-bit's high
+time at 0.83 µs against a datasheet maximum of 0.85, and on this strip that
+failed in a way worth recording:
+
+> The first two LEDs were solid and correct. Everything after them was noise,
+> and the noise was different in every frame.
+
+That is the signature of a marginal bit rather than a wiring fault. Each
+WS2812B retimes what it received before passing it down the chain, so a bit
+that only just decodes is not a local glitch — it is an error every LED after
+it inherits. Four bits at 3.2 MHz costs a third more bytes and puts both pulses
+in the middle of their windows (0.31 µs and 0.63 µs) rather than on an edge.
+`test_led_states.py` asserts those two numbers, so the cheaper encoding cannot
+quietly come back.
+
+| Jetson 40-pin | Strip |
+|---|---|
+| pin 19, SPI1_MOSI | DIN, through a level shifter |
+| pin 6, GND | GND — shared with the supply's ground, which is not optional |
+| 5 V | +5 V |
+
+### Routing the header to SPI1
+
+The pads are not connected to anything out of the box. `/dev/spidev0.0` opens,
+the controller runs, writes succeed — and pin 19 sits at 0 V, because nothing
+has claimed the pad.
+
+NVIDIA's tool for this is jetson-io, and on the Orin Nano Super it fails:
+
+```
+RuntimeError: No DTB found for NVIDIA Jetson Orin Nano Engineering Reference
+Developer Kit Super!
+```
+
+It looks in `/boot/dtb/`, which does not exist on a board that boots its device
+tree from a partition. Creating the directory and copying the matching DTB into
+it is enough to make the tool run:
+
+```bash
+sudo mkdir -p /boot/dtb && sudo cp /boot/tegra234-p3768-0000+p3767-0005-nv-super.dtb /boot/dtb/
+```
+
+Pick the file whose `compatible` matches `/proc/device-tree/compatible` exactly
+— for this board the `-nv-super` one — or jetson-io refuses with "Multiple DTBs
+found". Then generate the overlay *without* applying it:
+
+```bash
+sudo python3 /opt/nvidia/jetson-io/config-by-function.py -o dtbo spi1
+```
+
+That writes `/boot/jetson-io-hdr40-user-custom.dtbo` and touches nothing else.
+`-o dt` would additionally rewrite `extlinux.conf` to boot a different DTB;
+this route avoids that. Add one line to the existing `LABEL primary` instead:
+
+```bash
+sudo sed -i '/^ *INITRD \/boot\/initrd$/a\      OVERLAYS /boot/jetson-io-hdr40-user-custom.dtbo' /boot/extlinux/extlinux.conf
+```
+
+Reboot. The overlay carries five pads and nothing else — `spi1_mosi_pz5`,
+`spi1_miso_pz4`, `spi1_sck_pz3`, `spi1_cs0_pz6`, `spi1_cs1_pz7` — so I2C on
+pins 3/5 keeps working, which matters because that is the bus the OLED is on.
+`config-by-function.py` is additive: it enables what you name on top of what is
+already enabled rather than replacing the set.
+
+Add the user to the `spi` group, or `sudo` it, or drop in a udev rule — without
+read/write on `/dev/spidev0.0` the ring stays dark and the tab says so.
+
+**Do not trust `pinmux-pins` here.** With the overlay applied and the strip
+working, debugfs still reports
+
+```
+pin 135 (SPI1_MOSI_PZ5): (MUX UNCLAIMED) (GPIO UNCLAIMED)
+```
+
+because that line describes which *driver* has claimed the pin through the
+pinctrl framework, not what the hardware register holds. Reading it as hardware
+state sent this bring-up chasing a fault that had already been fixed.
+`jetson_spi_pinmux.py --dump` reads the registers themselves, and that is the
+answer that counts:
+
+```bash
+sudo python3 jetson_spi_pinmux.py --dump
+```
+
+Pin 19's pinmux register at `0x0243d040` reading `0x00000400` means the pad is
+routed to SPI1, whatever debugfs says. `0x00000055` is the unrouted default.
+
+### The overlay is not enough
+
+On this board the overlay did **not** hold across reboots. Measured, not
+guessed: after one reboot the registers read `0x00000400` and the ring worked;
+after the next they read `0x00000055` and it was dark, with `extlinux.conf`
+unchanged in between. So the pads are routed at service start instead, by the
+same script that reads them:
+
+```bash
+sudo mkdir -p /etc/systemd/system/oled_proxy.service.d
+```
+
+```bash
+printf '[Service]\nExecStartPre=+/usr/bin/python3 /home/max/jetson_spi_pinmux.py --apply\n' | sudo tee /etc/systemd/system/oled_proxy.service.d/spi-pinmux.conf
+```
+
+```bash
+sudo systemctl daemon-reload && sudo systemctl restart oled_proxy.service
+```
+
+`oled_proxy-spi-pinmux.conf` in this repository is that file with the reasoning
+in it. `ExecStartPre` rather than a unit of its own, because ordering between
+two units is a thing that can be got wrong and "the line before the one that
+needs it" is not. The leading `+` runs it as root — `jetson_spi_pinmux.py` maps
+`/dev/mem`, and the proxy should not be given that just to turn a light on.
+Writing the same values twice does nothing, so re-running it on every restart
+costs nothing either.
+
+The register map comes from [JETGPIO](https://github.com/Rubberazer/JETGPIO),
+MIT licensed, which reaches the same conclusion from the other direction: it
+routes the pads itself and then uses ordinary spidev, with "no need to change
+the device tree, no need to reconfigure via jetson-io".
+
+The overlay can stay in `extlinux.conf` — it is five pads and harmless — but
+nothing depends on it.
+
+**The 3.3 V problem.** A WS2812B reads a logic high at 0.7 × VDD, which at 5 V is
+3.5 V — above what a 3.3 V header pin can produce. It very often works anyway,
+and then fails on a warm day. A 74AHCT125 on the data line is the clean fix;
+feeding the strip through a diode so it runs at about 4.3 V is the lazy one.
+
+**Power.** Ten WS2812Bs at full white is about 610 mA, which is more than the
+header's 5 V pin should be asked for. `max_ma` (default 500) is the insurance:
+before every write the frame is checked against it and, if it would go over, the
+whole frame is dimmed uniformly — uniformly on purpose, since dropping only the
+brightest LED to fit would change what the picture says. The tab shows when the
+cap is biting. Raise it if the strip gets its own supply.
+
+Nothing about the strip can take the rest down. Missing `spidev`, an
+unconfigured header, a permissions problem, a failed write — each leaves the
+animation running against a driver that drops frames, the OLED and the dashboard
+untouched, and the reason printed under `driver` in the tab.
+
+### Settings
+
+Same arrangement as the face: settable at runtime from the LED-STRIP tab, which
+builds its fields from the ranges the proxy reports and shows what a save
+actually applied. The same thing curl gets:
+
+```bash
+curl http://192.168.10.38:11436/led_config
+```
+
+```bash
+curl -X POST http://192.168.10.38:11436/led_config -H 'Content-Type: application/json' -d '{"mode": "static", "brightness": 20}'
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `mode` | `auto` | Which picture wins, before anything below gets a say |
+| `brightness` | 45 | Master level, % |
+| `sleep_brightness` | 12 | Level while asleep or bored — it is a room, not a lab |
+| `spin_s` | 2.5 | Seconds per revolution at the base rate |
+| `comet_len` | 4 | Tail length, in LEDs |
+| `origin_deg` | 0 | Rotates the whole picture round the ceiling |
+| `reverse` | 0 | `1` if the data runs the other way round the ring |
+| `tps_high` | 25 | At or above: fast and cyan |
+| `tps_low` | 5 | At or below: slow and red |
+| `gpu_hot_c` | 70 | Red pulse above this |
+| `bored_after_s` | 60 | Quiet this long, model still resident → bored |
+| `static_hue` | 140 | Lamp colour, degrees |
+| `static_sat` | 55 | Lamp saturation, % |
+| `thermal_min_c` | 35 | Bottom of the dial |
+| `thermal_max_c` | 80 | Top of the dial |
+| `max_ma` | 500 | Power cap |
+
+`origin_deg` and `reverse` are there because a strip gets glued down where it
+fits: pixel 0 is wherever the wire happened to arrive, and the data runs
+whichever way you started. Set those two once and every scene is oriented,
+including the ring drawing on the dashboard.
+
+Accepted values are written to `led_config.json` next to the script and reloaded
+at startup, mode included — so the light comes back the way you left it after a
+reboot. `LED_FPS` is not in there: like `FACE_FPS`, it is a property of the wire
+rather than a preference.
+
+Brightness is gamma corrected at 2.2 before it reaches the LEDs, because a
+linear ramp spends most of its range in a narrow band of apparent brightness and
+the sleep breathing would read as a step. That means the values above are
+perceptual, which is also why the dashboard's ring drawing has to undo the
+correction: a screen applies its own curve, and painting the strip's bytes
+straight into an SVG corrects twice and renders a lit ring as black.
+
+### Development tools
+
+`led_ring.py` imports nothing but `math` and `ws2812_spi.py` imports `spidev`
+lazily, so all of this runs on a laptop:
+
+```bash
+python preview_led.py
+```
+
+writes `docs/led_preview.gif` and `docs/led_scenes.png` from the real `Ring`.
+Tune scenes there rather than on the Jetson.
+
+```bash
+python test_led_states.py
+```
+
+stubs luma and drives the proxy's real `render_led_frame()` against a synthetic
+clock: the scene mapping, the geometry, the WS2812B bit encoding, the power cap,
+and the config validation. The strip is never opened, so it also exercises the
+degraded path the Jetson takes when SPI is not configured.
+
+```bash
+python mock_pi_v2.py
+```
+
+serves the dashboard against a fake Pi on port 8099, running the *real* ring in
+a thread and cycling it through every scene on a timer — the fastest way to see
+a change to a scene without a rack.
+
+---
+
 ## Setup
 
 ### Dependencies
@@ -501,8 +802,12 @@ sudo apt install python3-flask python3-rpi.gpio
 Jetson:
 
 ```bash
-pip3 install requests psutil pillow luma.oled
+pip3 install requests psutil pillow luma.oled spidev
 ```
+
+`spidev` is only needed for the LED ring; without it the proxy still runs and
+the LED-STRIP tab reports why the strip is dark. See "The LED ring" for the
+header configuration it also needs.
 
 `tegrastats` ships with L4T. `nvme-cli` is only needed if your kernel lacks
 `NVME_HWMON`, in which case the NVMe temperature falls back to `sudo -n nvme
@@ -547,7 +852,7 @@ ssh max@192.168.50.2 'echo ok'
 
 Everything adjustable sits at the top of each file.
 
-`lab_rax_control_v3.py`:
+`lab_rax_control_v4.py`:
 
 ```python
 JETSON_USER = "max"
@@ -570,9 +875,18 @@ socket read — generous because nothing arrives while a cold model loads or a
 128k prompt is prefilled), `BENCH_HISTORY_MAX`, `BENCH_TEXT_CAP`, and
 `BENCH_HISTORY_PATH`, which `LABRAX_BENCH_HISTORY` overrides.
 
-`oled_proxy_v3.py` has `UPSTREAM`, `LISTEN`, `STATS_PORT`, `FACE_FPS` and the
-path to the logo bitmap. The face thresholds are not constants — they live in
-`FACE_DEFAULTS` and are settable at runtime; see "The OLED face".
+`oled_proxy_v4.py` has `UPSTREAM`, `LISTEN`, `STATS_PORT`, `FACE_FPS`,
+`LED_COUNT`, `LED_FPS` and the path to the logo bitmap. Neither display's
+settings are constants — the face's live in `FACE_DEFAULTS` and the ring's in
+`LED_DEFAULTS`, both settable at runtime; see "The OLED face" and "The LED
+ring".
+
+`ws2812_spi.py` holds the wire-level constants: `SPI_BUS`, `SPI_DEVICE`,
+`SPI_HZ`, `BITS_PER_BIT`, the two bit patterns and the reset padding. They are
+one setting in four parts — `BITS_PER_BIT / SPI_HZ` has to come out at 1.25 µs,
+and the number of one-bits in each pattern sets the pulse widths. Change any of
+them alone and the strip stops decoding. `test_led_states.py` checks all three
+numbers, so a mistake here fails a test rather than a rack.
 
 ---
 
@@ -582,28 +896,29 @@ Target layout:
 
 | Machine | Path | Contents |
 |---|---|---|
-| Pi | `~/fan-ctrl/` | `lab_rax_control_v3.py`, `templates/index_v3.html` |
+| Pi | `~/fan-ctrl/` | `lab_rax_control_v4.py`, `templates/index_v4.html` |
 | Pi | `~/ha_labrax/` | `ha_bridge.py`, `ha_bridge.conf` |
-| Jetson | `~/` | `oled_proxy.py` (the v3 file, renamed) and `oled_face.py` |
+| Jetson | `~/` | `oled_proxy.py` (the v4 file, renamed), `oled_face.py`, `led_ring.py`, `ws2812_spi.py`, `jetson_spi_pinmux.py` |
+| Jetson | `/etc/systemd/system/oled_proxy.service.d/` | `spi-pinmux.conf`, from `oled_proxy-spi-pinmux.conf` |
 
 ```bash
-scp lab_rax_control_v3.py rax@192.168.10.16:~/fan-ctrl/
+scp lab_rax_control_v4.py rax@192.168.10.16:~/fan-ctrl/
 ```
 
 ```bash
-scp templates/index_v3.html rax@192.168.10.16:~/fan-ctrl/templates/
+scp templates/index_v4.html rax@192.168.10.16:~/fan-ctrl/templates/
 ```
 
-The v3 files sit **beside** the v2 ones rather than replacing them, so the unit
-has to be pointed at the new script. A drop-in leaves the original unit file
-alone and makes the rollback a single `rm`:
+The v4 files sit **beside** the older ones rather than replacing them, so the
+unit has to be pointed at the new script. A drop-in leaves the original unit
+file alone and makes the rollback a single `rm`:
 
 ```bash
 sudo mkdir -p /etc/systemd/system/lab_rax_control.service.d
 ```
 
 ```bash
-printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 /home/rax/fan-ctrl/lab_rax_control_v3.py\n' | sudo tee /etc/systemd/system/lab_rax_control.service.d/v3.conf
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 /home/rax/fan-ctrl/lab_rax_control_v4.py\n' | sudo tee /etc/systemd/system/lab_rax_control.service.d/v4.conf
 ```
 
 The empty `ExecStart=` is required. `ExecStart` is a list, and without clearing
@@ -614,8 +929,8 @@ refuses to start the unit.
 sudo systemctl daemon-reload && sudo systemctl restart lab_rax_control.service
 ```
 
-To roll back: delete `v3.conf`, `daemon-reload`, restart. The working v2 pair is
-still on the Pi, untouched.
+To roll back: delete `v4.conf`, `daemon-reload`, restart — or point it back at
+`lab_rax_control_v3.py`. Every earlier pair is still on the Pi, untouched.
 
 Name the file rather than the directory. OpenSSH 9 moved `scp` onto the SFTP
 protocol, where `scp -r templates host:~/fan-ctrl/` can nest into
@@ -623,22 +938,23 @@ protocol, where `scp -r templates host:~/fan-ctrl/` can nest into
 of merging the way the old implementation did.
 
 ```bash
-scp oled_face.py max@192.168.10.38:~/oled_face.py
+scp oled_face.py led_ring.py ws2812_spi.py max@192.168.10.38:~/
 ```
 
 ```bash
-scp oled_proxy_v3.py max@192.168.10.38:~/oled_proxy.py
+scp oled_proxy_v4.py max@192.168.10.38:~/oled_proxy.py
 ```
 
-**Both files, and `oled_face.py` first.** `oled_proxy_v3.py` imports it at
-module scope, so a proxy copied over without its face module will not start at
-all. `preview_face.py` and `test_face_states.py` are development tools and are
-never deployed.
+**All four files, and the three modules first.** `oled_proxy_v4.py` imports
+`oled_face`, `led_ring` and `ws2812_spi` at module scope, so a proxy copied over
+without them will not start at all — and unlike a missing `spidev`, that is not
+a degraded mode, it is a service that never comes up. The preview scripts, the
+test scripts and `mock_pi_v2.py` are development tools and are never deployed.
 
 **Mind the rename.** On the Jetson the file is installed as `oled_proxy.py`,
 which is also the name of the superseded original sitting next to it in this
 directory (untracked — see "Repository contents"). Copying `oled_proxy.py`
-instead of `oled_proxy_v3.py` silently downgrades the Jetson: `/stats` stops
+instead of `oled_proxy_v4.py` silently downgrades the Jetson: `/stats` stops
 carrying `temps_c`, the Pi quietly falls back to its SSH poller, and everything
 keeps working well enough that you would not notice. The `source` row on the
 dashboard reading `ssh (fallback)` is the tell.
@@ -748,6 +1064,7 @@ Pi, port 5000:
 | `/toggle_jetson/<on\|off>` | Stop or resume all Jetson polling |
 | `/restart/<pi\|jetson>` | **POST.** Restart that machine's unit. `409` while a benchmark is running (Jetson), `502` with sshd's stderr on failure |
 | `/face_config` | GET and **POST**. Forwarded verbatim to the Jetson's own `/face_config`; `503` when no link is up |
+| `/led_config` | GET and **POST**. The same pass-through for the ceiling ring |
 | `/ollama/unload` | **POST.** Drop the resident models, or the one named in `{"model": …}`. `409` with nothing loaded or during a benchmark |
 
 Benchmark, same port. `POST` throughout — a prompt does not fit in a URL, which
@@ -764,14 +1081,25 @@ is why the fan controls stayed `GET`.
 | `/bench/grade` | POST | Record a human `pass`/`fail` on one answer, or `null` to clear |
 | `/bench/history/clear` | POST | Empty the history file |
 
-Jetson: `:11435` is the Ollama proxy, `:11436` serves the stats feed and the
-face config.
+Jetson: `:11435` is the Ollama proxy, `:11436` serves the stats feed and both
+display configs.
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/stats` | GET | Everything the Pi dashboard reads, plus `face.mood`, `face.screen` and `face.config` |
+| `/stats` | GET | Everything the Pi dashboard reads, plus `face.*` and `led.*` |
 | `/face_config` | GET | Current values, defaults, allowed ranges, the mode list and the live mood |
 | `/face_config` | POST | Merge new threshold values or a new `mode`; returns `applied` and `rejected` |
+| `/led_config` | GET | The same for the ring, plus the live scene, the driver state and the last frame |
+| `/led_config` | POST | Merge new ring settings or a new `mode`; returns `applied` and `rejected` |
+
+Both configs answer in the same shape, and both refuse unknown keys,
+non-numbers, out-of-range values and unknown modes *individually* rather than
+failing the request — one bad field cannot take the rest down with it, and
+nothing invalid ever reaches a render loop.
+
+`led.driver_error` is deliberately not called `error`: everything else here uses
+that key to mean "this request failed", and a dark strip is a working answer to
+a working request.
 
 ---
 
@@ -781,33 +1109,44 @@ Only the files that actually run are tracked. The earlier versions
 (`lab_rax_control.py`, `oled_proxy.py` and the standalone root `index.html`)
 stay untracked on the dev machine as a rollback reference — see `.gitignore`.
 
-`lab_rax_control_v2.py` and `templates/index.html` are tracked, because the v3
-pair supersedes them without replacing them: the fan logic in both is identical,
-so v2 stays deployable as a one-line rollback in the systemd unit. The same goes
-for `oled_proxy_v2.py`: it is the face-less rollback, and it needs no
-`oled_face.py` alongside it.
+Every superseded *version* is tracked, because each new one supersedes the last
+without replacing it: the fan logic is identical across all of them, so any pair
+stays deployable as a one-line rollback in the systemd unit. `oled_proxy_v2.py`
+is the face-less rollback and needs no `oled_face.py`; `oled_proxy_v3.py` is the
+ring-less one and needs no `led_ring.py` or `ws2812_spi.py`.
 
-`preview_face.py`, `test_face_states.py`, `test_face_config_http.py` and
-`mock_pi.py` are tracked but never deployed — all four run on the dev machine
-and none of them needs luma, RPi.GPIO or flask. `mock_pi.py` serves
-`templates/index_v3.html` with fabricated readings on port 8099, which is the
-only way to click through the page without a rack; `.claude/launch.json` starts
-it, and is itself untracked with the rest of `.claude/`.
+The development tools are tracked but never deployed — they run on the dev
+machine and none of them needs luma, spidev, RPi.GPIO or flask:
+
+| Tool | What it does |
+|---|---|
+| `preview_face.py` | Renders the face to `docs/` |
+| `preview_led.py` | Renders the ring to `docs/` |
+| `test_face_states.py` | Drives the proxy's real face state machine on a synthetic clock |
+| `test_led_states.py` | The same for the ring, plus the SPI encoding and the power cap |
+| `test_face_config_http.py` | Starts the real stats server and checks the HTTP contract |
+| `mock_pi.py` | Serves `templates/index_v3.html` with fabricated readings on 8099 |
+| `mock_pi_v2.py` | The same for `templates/index_v4.html`, with the real `Ring` running behind it |
+
+The mocks are the only way to click through the page without a rack;
+`.claude/launch.json` starts them, and is itself untracked with the rest of
+`.claude/`.
 
 `docs/` holds the images this README embeds, and they are tracked even though
-two of them are generated. `faces.png` and `face_preview.gif` come out of
-`preview_face.py` and are deterministic — same seed, same settle times, same
-pixels — so regenerating them produces no diff unless the face itself changed,
-which is exactly when the README should change too. `dashboard.png` and
-`deskbuddy.png` are screenshots of the running rack, so they do go stale;
-retake them with headless Chrome or Edge against the Pi:
+most of them are generated. `faces.png`, `face_preview.gif`, `led_scenes.png`
+and `led_preview.gif` come out of the two preview scripts and are deterministic
+— same seed, same settle times, same pixels — so regenerating them produces no
+diff unless the face or the scenes themselves changed, which is exactly when the
+README should change too. `dashboard.png` and `deskbuddy.png` are screenshots of
+the running rack, so they do go stale; retake them with headless Chrome or Edge
+against the Pi:
 
 ```bash
 msedge --headless=new --virtual-time-budget=6000 --window-size=1180,1560 --screenshot=docs/dashboard.png http://192.168.10.16:5000/
 ```
 
-`face_config.json` is untracked, machine-local state written by the proxy on
-the Jetson, like `bench_history.json`.
+`face_config.json` and `led_config.json` are untracked, machine-local state
+written by the proxy on the Jetson, like `bench_history.json`.
 
 `bench_history.json` is untracked — it is machine-local data written by the app,
 not configuration.
