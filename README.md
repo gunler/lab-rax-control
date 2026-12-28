@@ -59,7 +59,8 @@ flowchart LR
 | `ha_bridge.py` | Raspberry Pi 3 | Optional. Republishes `/data` to Home Assistant over MQTT |
 
 `oled_proxy_v4.py` sits in front of Ollama and counts tokens as they stream
-past, which is where the tokens/sec figures come from. It also keeps one
+past, which is where the tokens/sec figures come from. Both Ollama's own API and
+the OpenAI-compatible one under `/v1` are counted. It also keeps one
 `tegrastats` process running and publishes everything it reads.
 
 Every earlier version is still tracked and still deployable, which is what makes
@@ -221,9 +222,10 @@ tok/s measurement for both.
 **Routed through the OLED proxy.** Inference goes to `:11435`, not straight to
 Ollama, so a benchmark lights up the OLED and the dashboard's token panel while
 it runs — switch tabs mid-run and the sparkline is moving. The model *list*
-deliberately goes direct to `:11434` instead: every connection the proxy accepts
-claims that single stats slot, so fetching the list through it would blank the
-live token count of a generation already in flight.
+goes direct to `:11434` instead. In the v2 and v3 proxies every connection
+claims that single stats slot, so fetching the list through them would blank the
+live token count of a generation already in flight. In v4 only requests that
+generate text claim it.
 
 ### The three prompts
 
@@ -1125,6 +1127,7 @@ machine and none of them needs luma, spidev, RPi.GPIO or flask:
 | `test_face_states.py` | Drives the proxy's real face state machine on a synthetic clock |
 | `test_led_states.py` | The same for the ring, plus the SPI encoding and the power cap |
 | `test_face_config_http.py` | Starts the real stats server and checks the HTTP contract |
+| `test_proxy_stats.py` | Runs the real proxy against a fake Ollama and checks the token counts |
 | `mock_pi.py` | Serves `templates/index_v3.html` with fabricated readings on 8099 |
 | `mock_pi_v2.py` | The same for `templates/index_v4.html`, with the real `Ring` running behind it |
 

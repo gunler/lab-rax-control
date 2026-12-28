@@ -151,11 +151,11 @@ STATE_LOCK = threading.Lock()
 _next_id = 1
 _next_id_lock = threading.Lock()
 
-# STATE["current"] is a single slot that the next connection overwrites, and
+# STATE["current"] is a single slot that the next generation overwrites, and
 # status flips to idle the instant a request finishes - so neither survives long
 # enough to answer "how long has it been quiet?". These do. Plain floats: a
 # float store is atomic in CPython, so readers never need STATE_LOCK for them.
-LAST_ACTIVITY_AT = 0.0   # a request opened OR a token arrived - wakes the face
+LAST_ACTIVITY_AT = 0.0   # a generation opened OR a token arrived - wakes the face
 LAST_TOKEN_AT = 0.0      # tokens only
 
 def _alloc_id():
@@ -176,6 +176,67 @@ def safe_json(line):
         return obj if isinstance(obj, dict) else None
     except Exception:
         return None
+
+# The requests that produce tokens. Only these claim STATE["current"]: a client
+# that lists models or embeds a document mid-answer must not blank the counter.
+GENERATE_PATHS = frozenset((
+    b"/api/chat", b"/api/generate",
+    b"/v1/chat/completions", b"/v1/completions", b"/v1/responses",
+))
+
+def starts_generation(data):
+    """True if these client bytes open an HTTP request that makes tokens."""
+    parts = data[:200].split(b" ", 2)
+    return (len(parts) == 3 and parts[0] == b"POST"
+            and parts[1].split(b"?", 1)[0] in GENERATE_PATHS)
+
+def count_line(r, line, now):
+    """Update r from one line of a streamed answer. True if it was a token.
+
+    Ollama's own API sends one JSON object per line. Its OpenAI-compatible API
+    under /v1 sends server-sent events: the object after "data:", then [DONE].
+    """
+    sse = line.startswith(b"data:")
+    if sse:
+        line = line[5:].strip()
+        if line == b"[DONE]":
+            r.done = True
+            r.ended = now
+            return False
+
+    obj = safe_json(line)
+    if obj is None:
+        return False
+
+    if sse:
+        # Exact counts, sent last and only if the client asked for them.
+        usage = obj.get("usage")
+        if isinstance(usage, dict):
+            r.output_tokens = usage.get("completion_tokens") or r.output_tokens
+            r.prompt_tokens = usage.get("prompt_tokens") or r.prompt_tokens
+        # /v1/responses has no choices; its text comes in delta events.
+        if str(obj.get("type", "")).endswith(".delta"):
+            made = obj.get("delta")
+        else:
+            choice = (obj.get("choices") or [{}])[0]
+            delta = choice.get("delta") or {}
+            made = (choice.get("text") or delta.get("content")
+                    or delta.get("reasoning") or delta.get("reasoning_content")
+                    or delta.get("tool_calls"))
+        if not made:
+            return False
+    elif obj.get("done"):
+        r.done = True
+        r.ended = now
+        if "eval_count" in obj:
+            r.output_tokens = obj["eval_count"]
+        if "prompt_eval_count" in obj:
+            r.prompt_tokens = obj["prompt_eval_count"]
+        return False
+
+    r.output_tokens += 1
+    r.recent.append(now)
+    return True
 
 # ---------------- LOADED MODEL POLLER ----------------
 def poll_model_name():
@@ -533,19 +594,25 @@ def handle_client(client_sock):
         client_sock.close()
         return
 
-    global LAST_ACTIVITY_AT
+    # The generation running on this connection. None until there is one, and
+    # replaced by the next one, since clients keep connections open.
+    r = None
 
-    rid = _alloc_id()
-    r = RequestStats(id=rid, model="unknown", started=time.time())
+    def begin():
+        nonlocal r
+        global LAST_ACTIVITY_AT
+        if r is not None:
+            r.done = True
+        r = RequestStats(id=_alloc_id(), model="unknown", started=time.time())
 
-    # Marked here, not at the first token: waking from cold sleep means Ollama
-    # has to load the model into VRAM first, which takes seconds during which no
-    # bytes cross the proxy. Waiting for a token would leave a sleeping face
-    # staring through the whole load.
-    LAST_ACTIVITY_AT = r.started
+        # Marked here, not at the first token: waking from cold sleep means
+        # Ollama has to load the model into VRAM first, which takes seconds
+        # during which no bytes cross the proxy. Waiting for a token would leave
+        # a sleeping face staring through the whole load.
+        LAST_ACTIVITY_AT = r.started
 
-    with STATE_LOCK:
-        STATE["current"] = r
+        with STATE_LOCK:
+            STATE["current"] = r
 
     def forward(src, dst, is_upstream):
         global LAST_TOKEN_AT, LAST_ACTIVITY_AT
@@ -555,6 +622,9 @@ def handle_client(client_sock):
                 data = src.recv(4096)
                 if not data:
                     break
+                # Before it is sent on, so the answer cannot arrive first.
+                if not is_upstream and starts_generation(data):
+                    begin()
                 try:
                     dst.sendall(data)
                 except OSError:
@@ -566,31 +636,18 @@ def handle_client(client_sock):
                     while b"\n" in buf:
                         line, buf = buf.split(b"\n", 1)
                         line = line.strip()
-                        if not line:
+                        if not line or r is None:
                             continue
 
-                        obj = safe_json(line)
-                        if obj is None:
-                            continue
-
-                        if obj.get("done"):
-                            r.done = True
-                            r.ended = time.time()
-
-                            if "eval_count" in obj:
-                                r.output_tokens = obj["eval_count"]
-                            if "prompt_eval_count" in obj:
-                                r.prompt_tokens = obj["prompt_eval_count"]
-                        else:
-                            r.output_tokens += 1
-                            now = time.time()
-                            r.recent.append(now)
+                        now = time.time()
+                        if count_line(r, line, now):
                             LAST_TOKEN_AT = now
                             LAST_ACTIVITY_AT = now
         finally:
-            r.done = True
-            if r.ended == 0.0:
-                r.ended = time.time()
+            if r is not None:
+                r.done = True
+                if r.ended == 0.0:
+                    r.ended = time.time()
 
     t1 = threading.Thread(target=forward, args=(client_sock, upstream_sock, False), daemon=True)
     t2 = threading.Thread(target=forward, args=(upstream_sock, client_sock, True), daemon=True)
