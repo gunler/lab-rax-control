@@ -151,14 +151,20 @@ check("cancels", p["state"] == "cancelled", p)
 time.sleep(0.4)
 check("ollama's end of it stopped too", O.aborted == 1, O.aborted)
 
-O.pull_silent = True
-pull("qwen3:4b")
-time.sleep(0.3)
-web.post("/models/pull/cancel", json={})
-p = wait_pull(ended, 2)
-check("cancels one that has gone quiet", p["state"] == "cancelled", p)
-O.pull_silent = False
-time.sleep(0.4)
+# Cancelling works by shutting the socket down under a blocked read. Linux, which
+# the Pi runs, wakes that read at once. Windows leaves it waiting, so there this
+# would test the dev machine rather than the app.
+if sys.platform == "win32":
+    print("  skip cancels one that has gone quiet   <- needs Linux")
+else:
+    O.pull_silent = True
+    pull("qwen3:4b")
+    time.sleep(0.3)
+    web.post("/models/pull/cancel", json={})
+    p = wait_pull(ended, 2)
+    check("cancels one that has gone quiet", p["state"] == "cancelled", p)
+    O.pull_silent = False
+    time.sleep(0.4)
 
 O.pull_error = "pull model manifest: file does not exist"
 pull("finnsinte")
