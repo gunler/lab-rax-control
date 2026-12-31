@@ -1,4 +1,4 @@
-"""Drive oled_proxy_v4's LED state machine on a dev machine - no Jetson, no SPI.
+"""Drive oled_proxy_v5's LED state machine on a dev machine - no Jetson, no SPI.
 
 Same trick as test_face_states.py: stub only what needs hardware, then run the
 real render_led_frame() against a synthetic clock and a hand-set STATE. What is
@@ -71,7 +71,7 @@ def _install_stubs():
 _real_open = _install_stubs()
 import led_ring                                     # noqa: E402
 import ws2812_spi                                   # noqa: E402
-import oled_proxy_v4 as P                           # noqa: E402
+import oled_proxy_v5 as P                           # noqa: E402
 Image.open = _real_open
 
 

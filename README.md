@@ -18,13 +18,13 @@ currently carrying the load.
 ```mermaid
 flowchart LR
     subgraph PI["Raspberry Pi 3 · LabRax"]
-        FLASK["lab_rax_control_v4.py<br/>Flask :5000"]
+        FLASK["lab_rax_control_v5.py<br/>Flask :5000"]
         FANS["PWM fans<br/>BCM 2 · BCM 3"]
         FLASK --> FANS
     end
 
     subgraph JET["Jetson Orin"]
-        PROXY["oled_proxy_v4.py"]
+        PROXY["oled_proxy_v5.py"]
         OLLAMA["Ollama :11434"]
         OLED["SH1106 OLED"]
         RING["10x WS2812B<br/>ceiling ring"]
@@ -36,6 +36,7 @@ flowchart LR
     BROWSER["Browser"] -->|"HTTP :5000"| FLASK
     FLASK -->|"HTTP :11436/stats · primary"| PROXY
     FLASK -->|"HTTP :11435 /api/chat · benchmark"| PROXY
+    FLASK -->|"HTTP :11434 · models"| OLLAMA
     FLASK -.->|"SSH · fallback"| JET
 
     PI <-->|"direct cable<br/>192.168.50.0/24"| JET
@@ -48,9 +49,9 @@ flowchart LR
 
 | File | Machine | Role |
 |---|---|---|
-| `lab_rax_control_v4.py` | Raspberry Pi 3 | Fan regulation, dashboard and benchmark on port 5000 |
-| `templates/index_v4.html` | Raspberry Pi 3 | The dashboard itself — must sit in `templates/` beside the script |
-| `oled_proxy_v4.py` | Jetson Orin | OLED, LED ring, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
+| `lab_rax_control_v5.py` | Raspberry Pi 3 | Fan regulation, dashboard, benchmark and model management on port 5000 |
+| `templates/index_v5.html` | Raspberry Pi 3 | The dashboard itself — must sit in `templates/` beside the script |
+| `oled_proxy_v5.py` | Jetson Orin | OLED, LED ring, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
 | `oled_face.py` | Jetson Orin | The idle face drawn on the OLED. Imported by the proxy; deployed under its own name |
 | `led_ring.py` | Jetson Orin | The scenes shown on the ceiling ring. Imported by the proxy |
 | `ws2812_spi.py` | Jetson Orin | Turns a frame into the SPI bytes a WS2812B understands. Imported by the proxy |
@@ -58,7 +59,7 @@ flowchart LR
 | `oled_proxy-spi-pinmux.conf` | Jetson Orin | The systemd drop-in that does that. Installed as `/etc/systemd/system/oled_proxy.service.d/spi-pinmux.conf` |
 | `ha_bridge.py` | Raspberry Pi 3 | Optional. Republishes `/data` to Home Assistant over MQTT |
 
-`oled_proxy_v4.py` sits in front of Ollama and counts tokens as they stream
+`oled_proxy_v5.py` sits in front of Ollama and counts tokens as they stream
 past, which is where the tokens/sec figures come from. Both Ollama's own API and
 the OpenAI-compatible one under `/v1` are counted. It also keeps one
 `tegrastats` process running and publishes everything it reads.
@@ -68,8 +69,12 @@ each upgrade a one-line change in a systemd unit rather than a leap:
 
 | Rollback pair | What you lose |
 |---|---|
+| `lab_rax_control_v4.py` + `templates/index_v4.html` + `oled_proxy_v4.py` | The MODELLER tab. Everything else is identical |
 | `lab_rax_control_v3.py` + `templates/index_v3.html` + `oled_proxy_v3.py` | The LED ring. Everything else is identical |
 | `lab_rax_control_v2.py` + `templates/index.html` + `oled_proxy_v2.py` | The face and the benchmark too. Needs no `oled_face.py` alongside it |
+
+The v5 files add routes and one reading (free disk space), so the same holds for
+them: an older proxy only means the Pi asks for the disk over SSH instead.
 
 The v4 files add routes and a thread rather than changing anything the v3 ones
 did, so the two machines can be upgraded in either order — an older Pi simply
@@ -135,7 +140,7 @@ directly.
 Single file, no external dependencies — no CDN, no fonts, nothing to fetch. It
 works on a rack machine with no internet.
 
-Four tabs — `#`, `#face`, `#led` and `#bench` — so a reload keeps the view you
+Five tabs — `#`, `#face`, `#led`, `#bench` and `#models` — so a reload keeps the view you
 were on.
 
 **DASHBOARD.** Tokens/sec with a sparkline, model and active link, all
@@ -154,7 +159,9 @@ threshold and piece of geometry it uses. See below.
 
 **BENCHMARK.** See below.
 
-The 1 Hz poll runs on all four tabs — the fan controller is the thing that must
+**MODELLER.** What is installed in Ollama, and how much disk is left. See below.
+
+The 1 Hz poll runs on all five tabs — the fan controller is the thing that must
 never go unobserved.
 
 ### Unloading a model
@@ -205,7 +212,7 @@ echo 'max ALL=(root) NOPASSWD: /usr/bin/systemctl restart oled_proxy.service' | 
 ```
 
 Unit names are `PI_SERVICE` and `JETSON_SERVICE` at the top of
-`lab_rax_control_v4.py` — change them there if yours differ.
+`lab_rax_control_v5.py` — change them there if yours differ.
 
 ---
 
@@ -215,7 +222,7 @@ Pick two downloaded models, run the same prompt through both and compare the
 answers and the numbers side by side.
 
 **Sequential, never concurrent.** Model A runs to completion, then model B.
-This is not a preference: `oled_proxy_v4.py` tracks one request at a time in a
+This is not a preference: `oled_proxy_v5.py` tracks one request at a time in a
 single `STATE["current"]` slot, so two overlapping runs would corrupt the
 tok/s measurement for both.
 
@@ -224,7 +231,7 @@ Ollama, so a benchmark lights up the OLED and the dashboard's token panel while
 it runs — switch tabs mid-run and the sparkline is moving. The model *list*
 goes direct to `:11434` instead. In the v2 and v3 proxies every connection
 claims that single stats slot, so fetching the list through them would blank the
-live token count of a generation already in flight. In v4 only requests that
+live token count of a generation already in flight. Since v4 only requests that
 generate text claim it.
 
 ### The three prompts
@@ -349,6 +356,66 @@ corrupt file. Click a row to read that run's answers again, or to grade it.
 A run lives in a worker thread on the Pi, not inside an HTTP request. Closing
 the tab, reloading, or picking the page up on a phone all re-attach to the run
 in progress. Restarting the Pi service does kill it.
+
+---
+
+## Models
+
+The MODELLER tab lists every model Ollama has installed, deletes them, downloads
+new ones, and makes versions of them with another context window.
+
+![The Modeller tab](docs/models.png)
+
+### Versions share a file
+
+A version is a new name for the same weights with its own `num_ctx`, made with
+Ollama's `/api/create`. Everything else — template, stop words, temperature — is
+inherited. It takes a few hundred bytes, not another 5 GB, which is why the
+table says `delad` instead of a size.
+
+The other side of that: **deleting the original frees nothing while a version of
+it remains**. The button says so before the second click. The Pi reads which
+file each model uses from `/api/show`, so the grouping is by actual file, not by
+guessing from names.
+
+The context can be set up to what the model was made for. Whether it *fits* is a
+different question: context is allocated in unified memory when the model loads,
+so 64k on a large model may push it onto the CPU or fail to load at all.
+
+A new version cannot take a name that is already in use. Ollama itself would
+silently replace the existing model.
+
+### Downloading
+
+From the Ollama library, by name, or from Hugging Face, by repo or pasted link.
+For Hugging Face the Pi lists the repo's GGUF files with their sizes, so the
+variant can be picked knowing whether it fits. Not everything there can be used:
+
+- Only GGUF. Ollama cannot run a safetensors repo from Hugging Face directly.
+- Files split into several parts (`-00001-of-00003`) are left out, because
+  Ollama refuses them.
+- Private and gated repos need Ollama's own key registered with a Hugging Face
+  account, which this page does not do.
+
+The Jetson does the downloading; the Pi follows it from a worker thread, so the
+page can be closed. One download at a time. Cancelling, or restarting the Pi
+service, stops it — but Ollama keeps what it has, and downloading the same model
+again carries on from there. Those leftovers are removed when Ollama restarts.
+
+A model's size is not known until the download has started. If what remains
+would leave less than 1 GB free (`DISK_RESERVE`), it is stopped with a message.
+
+Deleting unloads the model from memory first, since a file that is still open
+keeps its disk space. Deleting and creating are refused with a `409` while a
+benchmark is running.
+
+### Disk space
+
+Ollama does not report it, so `oled_proxy_v5.py` does, under `disk` in `/stats`,
+for the disk that holds Ollama's models. It asks systemd whether the `ollama`
+unit sets `OLLAMA_MODELS` and otherwise looks in the usual places. With an older
+proxy, or none, the Pi runs `df` over SSH. All figures are decimal GB, like
+Ollama's own.
 
 ---
 
@@ -791,6 +858,23 @@ a change to a scene without a rack.
 
 ---
 
+```bash
+python test_models.py
+```
+
+runs the real `/models/*` routes against a fake Ollama: grouping, versions,
+deleting, a download followed to the end and cancelled, and a disk that is too
+small. This one needs flask.
+
+```bash
+python mock_pi_v3.py
+```
+
+serves the real v5 app on port 8099 against the same fake Ollama, which is the
+way to click through the MODELLER tab without a rack.
+
+---
+
 ## Setup
 
 ### Dependencies
@@ -854,7 +938,7 @@ ssh max@192.168.50.2 'echo ok'
 
 Everything adjustable sits at the top of each file.
 
-`lab_rax_control_v4.py`:
+`lab_rax_control_v5.py`:
 
 ```python
 JETSON_USER = "max"
@@ -877,7 +961,7 @@ socket read — generous because nothing arrives while a cold model loads or a
 128k prompt is prefilled), `BENCH_HISTORY_MAX`, `BENCH_TEXT_CAP`, and
 `BENCH_HISTORY_PATH`, which `LABRAX_BENCH_HISTORY` overrides.
 
-`oled_proxy_v4.py` has `UPSTREAM`, `LISTEN`, `STATS_PORT`, `FACE_FPS`,
+`oled_proxy_v5.py` has `UPSTREAM`, `LISTEN`, `STATS_PORT`, `FACE_FPS`,
 `LED_COUNT`, `LED_FPS` and the path to the logo bitmap. Neither display's
 settings are constants — the face's live in `FACE_DEFAULTS` and the ring's in
 `LED_DEFAULTS`, both settable at runtime; see "The OLED face" and "The LED
@@ -898,20 +982,20 @@ Target layout:
 
 | Machine | Path | Contents |
 |---|---|---|
-| Pi | `~/fan-ctrl/` | `lab_rax_control_v4.py`, `templates/index_v4.html` |
+| Pi | `~/fan-ctrl/` | `lab_rax_control_v5.py`, `templates/index_v5.html` |
 | Pi | `~/ha_labrax/` | `ha_bridge.py`, `ha_bridge.conf` |
-| Jetson | `~/` | `oled_proxy.py` (the v4 file, renamed), `oled_face.py`, `led_ring.py`, `ws2812_spi.py`, `jetson_spi_pinmux.py` |
+| Jetson | `~/` | `oled_proxy.py` (the v5 file, renamed), `oled_face.py`, `led_ring.py`, `ws2812_spi.py`, `jetson_spi_pinmux.py` |
 | Jetson | `/etc/systemd/system/oled_proxy.service.d/` | `spi-pinmux.conf`, from `oled_proxy-spi-pinmux.conf` |
 
 ```bash
-scp lab_rax_control_v4.py rax@192.168.10.16:~/fan-ctrl/
+scp lab_rax_control_v5.py rax@192.168.10.16:~/fan-ctrl/
 ```
 
 ```bash
-scp templates/index_v4.html rax@192.168.10.16:~/fan-ctrl/templates/
+scp templates/index_v5.html rax@192.168.10.16:~/fan-ctrl/templates/
 ```
 
-The v4 files sit **beside** the older ones rather than replacing them, so the
+The v5 files sit **beside** the older ones rather than replacing them, so the
 unit has to be pointed at the new script. A drop-in leaves the original unit
 file alone and makes the rollback a single `rm`:
 
@@ -920,8 +1004,11 @@ sudo mkdir -p /etc/systemd/system/lab_rax_control.service.d
 ```
 
 ```bash
-printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 /home/rax/fan-ctrl/lab_rax_control_v4.py\n' | sudo tee /etc/systemd/system/lab_rax_control.service.d/v4.conf
+printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 /home/rax/fan-ctrl/lab_rax_control_v5.py\n' | sudo tee /etc/systemd/system/lab_rax_control.service.d/v5.conf
 ```
+
+Upgrading from v4, delete `v4.conf` in the same directory, so there is only one
+place that says what runs.
 
 The empty `ExecStart=` is required. `ExecStart` is a list, and without clearing
 it first systemd appends the second command instead of replacing the first, and
@@ -931,8 +1018,8 @@ refuses to start the unit.
 sudo systemctl daemon-reload && sudo systemctl restart lab_rax_control.service
 ```
 
-To roll back: delete `v4.conf`, `daemon-reload`, restart — or point it back at
-`lab_rax_control_v3.py`. Every earlier pair is still on the Pi, untouched.
+To roll back: point `v5.conf` back at `lab_rax_control_v4.py`, `daemon-reload`,
+restart. Every earlier pair is still on the Pi, untouched.
 
 Name the file rather than the directory. OpenSSH 9 moved `scp` onto the SFTP
 protocol, where `scp -r templates host:~/fan-ctrl/` can nest into
@@ -944,19 +1031,19 @@ scp oled_face.py led_ring.py ws2812_spi.py max@192.168.10.38:~/
 ```
 
 ```bash
-scp oled_proxy_v4.py max@192.168.10.38:~/oled_proxy.py
+scp oled_proxy_v5.py max@192.168.10.38:~/oled_proxy.py
 ```
 
-**All four files, and the three modules first.** `oled_proxy_v4.py` imports
+**All four files, and the three modules first.** `oled_proxy_v5.py` imports
 `oled_face`, `led_ring` and `ws2812_spi` at module scope, so a proxy copied over
 without them will not start at all — and unlike a missing `spidev`, that is not
 a degraded mode, it is a service that never comes up. The preview scripts, the
-test scripts and `mock_pi_v2.py` are development tools and are never deployed.
+test scripts and the `mock_pi` files are development tools and are never deployed.
 
 **Mind the rename.** On the Jetson the file is installed as `oled_proxy.py`,
 which is also the name of the superseded original sitting next to it in this
 directory (untracked — see "Repository contents"). Copying `oled_proxy.py`
-instead of `oled_proxy_v4.py` silently downgrades the Jetson: `/stats` stops
+instead of `oled_proxy_v5.py` silently downgrades the Jetson: `/stats` stops
 carrying `temps_c`, the Pi quietly falls back to its SSH poller, and everything
 keeps working well enough that you would not notice. The `source` row on the
 dashboard reading `ssh (fallback)` is the tell.
@@ -1069,6 +1156,18 @@ Pi, port 5000:
 | `/led_config` | GET and **POST**. The same pass-through for the ceiling ring |
 | `/ollama/unload` | **POST.** Drop the resident models, or the one named in `{"model": …}`. `409` with nothing loaded or during a benchmark |
 
+Models, same port. Every `POST` takes a JSON body, and does nothing without one.
+
+| Path | Method | Purpose |
+|---|---|---|
+| `/models/list` | GET | Installed models, versions grouped under their original |
+| `/models/state` | GET | The current download, disk space, and a `rev` that goes up when the list has changed |
+| `/models/create` | POST | `{"from", "name", "num_ctx"}`. `409` if the name is taken or a benchmark is running |
+| `/models/delete` | POST | `{"model"}`. `409` during a benchmark |
+| `/models/pull` | POST | `{"model"}`. `409` if a download is already going |
+| `/models/pull/cancel` | POST | Stop it |
+| `/models/hf?repo=` | GET | The GGUF variants in a Hugging Face repo |
+
 Benchmark, same port. `POST` throughout — a prompt does not fit in a URL, which
 is why the fan controls stayed `GET`.
 
@@ -1088,7 +1187,7 @@ display configs.
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/stats` | GET | Everything the Pi dashboard reads, plus `face.*` and `led.*` |
+| `/stats` | GET | Everything the Pi dashboard reads, plus `face.*`, `led.*` and `disk` |
 | `/face_config` | GET | Current values, defaults, allowed ranges, the mode list and the live mood |
 | `/face_config` | POST | Merge new threshold values or a new `mode`; returns `applied` and `rejected` |
 | `/led_config` | GET | The same for the ring, plus the live scene, the driver state and the last frame |
@@ -1118,7 +1217,7 @@ is the face-less rollback and needs no `oled_face.py`; `oled_proxy_v3.py` is the
 ring-less one and needs no `led_ring.py` or `ws2812_spi.py`.
 
 The development tools are tracked but never deployed — they run on the dev
-machine and none of them needs luma, spidev, RPi.GPIO or flask:
+machine and none of them needs luma, spidev or RPi.GPIO. Only the last two need flask:
 
 | Tool | What it does |
 |---|---|
@@ -1130,6 +1229,8 @@ machine and none of them needs luma, spidev, RPi.GPIO or flask:
 | `test_proxy_stats.py` | Runs the real proxy against a fake Ollama and checks the token counts |
 | `mock_pi.py` | Serves `templates/index_v3.html` with fabricated readings on 8099 |
 | `mock_pi_v2.py` | The same for `templates/index_v4.html`, with the real `Ring` running behind it |
+| `mock_pi_v3.py` | Runs the real `lab_rax_control_v5.py` against a fake Ollama |
+| `test_models.py` | Checks the `/models/*` routes the same way |
 
 The mocks are the only way to click through the page without a rack;
 `.claude/launch.json` starts them, and is itself untracked with the rest of
