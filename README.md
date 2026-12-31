@@ -157,6 +157,8 @@ below.
 strip was actually given, plus its mode, an on/off switch, brightness, and every
 threshold and piece of geometry it uses. See below.
 
+![The LED-STRIP tab, with the ring asleep](docs/led_strip.png)
+
 **BENCHMARK.** See below.
 
 **MODELLER.** What is installed in Ollama, and how much disk is left. See below.
@@ -1007,8 +1009,10 @@ sudo mkdir -p /etc/systemd/system/lab_rax_control.service.d
 printf '[Service]\nExecStart=\nExecStart=/usr/bin/python3 /home/rax/fan-ctrl/lab_rax_control_v5.py\n' | sudo tee /etc/systemd/system/lab_rax_control.service.d/v5.conf
 ```
 
-Upgrading from v4, delete `v4.conf` in the same directory, so there is only one
-place that says what runs.
+Upgrading, copy the older drop-ins (`v3.conf`, `v4.conf`) to the home directory
+and then delete them from this one, so there is only one place that says what
+runs. The last file in alphabetical order wins, so a forgotten one does no harm
+until a rollback, when it decides what you get.
 
 The empty `ExecStart=` is required. `ExecStart` is a list, and without clearing
 it first systemd appends the second command instead of replacing the first, and
@@ -1049,7 +1053,14 @@ keeps working well enough that you would not notice. The `source` row on the
 dashboard reading `ssh (fallback)` is the tell.
 
 **Restart the Jetson side only while it is idle** — it proxies Ollama on 11435,
-so restarting drops any inference in flight.
+so restarting drops any inference in flight. `"status": "idle"` in `/stats`
+covers only what goes through the proxy: something else using the GPU directly,
+such as a separate `llama-server`, shows up as `gpu_percent` and nothing more.
+The restart does not touch that, but it is a reason to look before doing
+anything heavier to the machine.
+
+Then check that `/stats` carries `disk`. That key is new in v5, so it says which
+version is really running.
 
 The two machines can be upgraded in either order. The Pi only takes readings
 from `/stats` when the payload actually carries `temps_c`, so an older proxy
@@ -1241,9 +1252,11 @@ most of them are generated. `faces.png`, `face_preview.gif`, `led_scenes.png`
 and `led_preview.gif` come out of the two preview scripts and are deterministic
 — same seed, same settle times, same pixels — so regenerating them produces no
 diff unless the face or the scenes themselves changed, which is exactly when the
-README should change too. `dashboard.png` and `deskbuddy.png` are screenshots of
-the running rack, so they do go stale; retake them with headless Chrome or Edge
-against the Pi:
+README should change too. `dashboard.png`, `deskbuddy.png` and `led_strip.png` are
+screenshots of the running rack, so they do go stale; retake them with headless
+Chrome or Edge against the Pi, adding `#face` or `#led` for the other two.
+`models.png` comes from `mock_pi_v3.py`, so that it does not publish what the
+rack really has installed:
 
 ```bash
 msedge --headless=new --virtual-time-budget=6000 --window-size=1180,1560 --screenshot=docs/dashboard.png http://192.168.10.16:5000/
