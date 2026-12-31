@@ -28,7 +28,7 @@ bench_history.json
 face_config.json
 
 # The LED ring's settings, same deal: written on the Jetson by POST
-# /led_config, defaults live in oled_proxy_v4.py.
+# /led_config, defaults live in oled_proxy_v5.py.
 led_config.json
 
 # Pinmux registers as they were before jetson_spi_pinmux.py --apply touched

@@ -1,4 +1,4 @@
-"""Run the real v4 proxy against a fake Ollama and check what it counts.
+"""Run the real v5 proxy against a fake Ollama and check what it counts.
 
 Covers both ways of asking for a streamed answer - Ollama's own API and the
 OpenAI-compatible one under /v1 - and that requests which make no tokens leave
@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Importing the state test installs the luma stubs as a side effect.
 import test_led_states                              # noqa: F401
-import oled_proxy_v4 as P
+import oled_proxy_v5 as P
 
 TOKENS = 20
 GAP_S = 0.05
