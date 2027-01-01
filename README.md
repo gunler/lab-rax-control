@@ -24,7 +24,7 @@ flowchart LR
     end
 
     subgraph JET["Jetson Orin"]
-        PROXY["oled_proxy_v5.py"]
+        PROXY["oled_proxy_v6.py"]
         OLLAMA["Ollama :11434"]
         OLED["SH1106 OLED"]
         RING["10x WS2812B<br/>ceiling ring"]
@@ -51,7 +51,7 @@ flowchart LR
 |---|---|---|
 | `lab_rax_control_v5.py` | Raspberry Pi 3 | Fan regulation, dashboard, benchmark and model management on port 5000 |
 | `templates/index_v5.html` | Raspberry Pi 3 | The dashboard itself — must sit in `templates/` beside the script |
-| `oled_proxy_v5.py` | Jetson Orin | OLED, LED ring, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
+| `oled_proxy_v6.py` | Jetson Orin | OLED, LED ring, Ollama proxy on 11435, stats server on 11436. Deployed there as `oled_proxy.py` |
 | `oled_face.py` | Jetson Orin | The idle face drawn on the OLED. Imported by the proxy; deployed under its own name |
 | `led_ring.py` | Jetson Orin | The scenes shown on the ceiling ring. Imported by the proxy |
 | `ws2812_spi.py` | Jetson Orin | Turns a frame into the SPI bytes a WS2812B understands. Imported by the proxy |
@@ -59,7 +59,7 @@ flowchart LR
 | `oled_proxy-spi-pinmux.conf` | Jetson Orin | The systemd drop-in that does that. Installed as `/etc/systemd/system/oled_proxy.service.d/spi-pinmux.conf` |
 | `ha_bridge.py` | Raspberry Pi 3 | Optional. Republishes `/data` to Home Assistant over MQTT |
 
-`oled_proxy_v5.py` sits in front of Ollama and counts tokens as they stream
+`oled_proxy_v6.py` sits in front of Ollama and counts tokens as they stream
 past, which is where the tokens/sec figures come from. Both Ollama's own API and
 the OpenAI-compatible one under `/v1` are counted. It also keeps one
 `tegrastats` process running and publishes everything it reads.
@@ -69,9 +69,18 @@ each upgrade a one-line change in a systemd unit rather than a leap:
 
 | Rollback pair | What you lose |
 |---|---|
+| `lab_rax_control_v5.py` + `templates/index_v5.html` + `oled_proxy_v5.py` | The fix for the connection leak, see below. Everything else is identical |
 | `lab_rax_control_v4.py` + `templates/index_v4.html` + `oled_proxy_v4.py` | The MODELLER tab. Everything else is identical |
 | `lab_rax_control_v3.py` + `templates/index_v3.html` + `oled_proxy_v3.py` | The LED ring. Everything else is identical |
 | `lab_rax_control_v2.py` + `templates/index.html` + `oled_proxy_v2.py` | The face and the benchmark too. Needs no `oled_face.py` alongside it |
+
+**v6 is a proxy-only release; the Pi stays on v5.** Every proxy up to and
+including v5 leaks threads and sockets on each connection, because a client
+hanging up was never passed on to Ollama. After enough requests the service hits
+its task limit and port 11435 stops answering, while `/stats` keeps working and
+systemd still says `active`. Rolling the proxy back brings that back. To check,
+run `systemctl show oled_proxy -p TasksCurrent` on the Jetson: about 15 is normal
+when idle, thousands is the leak, and a restart clears it.
 
 The v5 files add routes and one reading (free disk space), so the same holds for
 them: an older proxy only means the Pi asks for the disk over SSH instead.
@@ -224,7 +233,7 @@ Pick two downloaded models, run the same prompt through both and compare the
 answers and the numbers side by side.
 
 **Sequential, never concurrent.** Model A runs to completion, then model B.
-This is not a preference: `oled_proxy_v5.py` tracks one request at a time in a
+This is not a preference: `oled_proxy_v6.py` tracks one request at a time in a
 single `STATE["current"]` slot, so two overlapping runs would corrupt the
 tok/s measurement for both.
 
@@ -413,7 +422,7 @@ benchmark is running.
 
 ### Disk space
 
-Ollama does not report it, so `oled_proxy_v5.py` does, under `disk` in `/stats`,
+Ollama does not report it, so `oled_proxy_v6.py` does, under `disk` in `/stats`,
 for the disk that holds Ollama's models. It asks systemd whether the `ollama`
 unit sets `OLLAMA_MODELS` and otherwise looks in the usual places. With an older
 proxy, or none, the Pi runs `df` over SSH. All figures are decimal GB, like
@@ -963,7 +972,7 @@ socket read — generous because nothing arrives while a cold model loads or a
 128k prompt is prefilled), `BENCH_HISTORY_MAX`, `BENCH_TEXT_CAP`, and
 `BENCH_HISTORY_PATH`, which `LABRAX_BENCH_HISTORY` overrides.
 
-`oled_proxy_v5.py` has `UPSTREAM`, `LISTEN`, `STATS_PORT`, `FACE_FPS`,
+`oled_proxy_v6.py` has `UPSTREAM`, `LISTEN`, `STATS_PORT`, `FACE_FPS`,
 `LED_COUNT`, `LED_FPS` and the path to the logo bitmap. Neither display's
 settings are constants — the face's live in `FACE_DEFAULTS` and the ring's in
 `LED_DEFAULTS`, both settable at runtime; see "The OLED face" and "The LED
@@ -1035,10 +1044,10 @@ scp oled_face.py led_ring.py ws2812_spi.py max@192.168.10.38:~/
 ```
 
 ```bash
-scp oled_proxy_v5.py max@192.168.10.38:~/oled_proxy.py
+scp oled_proxy_v6.py max@192.168.10.38:~/oled_proxy.py
 ```
 
-**All four files, and the three modules first.** `oled_proxy_v5.py` imports
+**All four files, and the three modules first.** `oled_proxy_v6.py` imports
 `oled_face`, `led_ring` and `ws2812_spi` at module scope, so a proxy copied over
 without them will not start at all — and unlike a missing `spidev`, that is not
 a degraded mode, it is a service that never comes up. The preview scripts, the
@@ -1047,7 +1056,7 @@ test scripts and the `mock_pi` files are development tools and are never deploye
 **Mind the rename.** On the Jetson the file is installed as `oled_proxy.py`,
 which is also the name of the superseded original sitting next to it in this
 directory (untracked — see "Repository contents"). Copying `oled_proxy.py`
-instead of `oled_proxy_v5.py` silently downgrades the Jetson: `/stats` stops
+instead of `oled_proxy_v6.py` silently downgrades the Jetson: `/stats` stops
 carrying `temps_c`, the Pi quietly falls back to its SSH poller, and everything
 keeps working well enough that you would not notice. The `source` row on the
 dashboard reading `ssh (fallback)` is the tell.
@@ -1059,8 +1068,9 @@ such as a separate `llama-server`, shows up as `gpu_percent` and nothing more.
 The restart does not touch that, but it is a reason to look before doing
 anything heavier to the machine.
 
-Then check that `/stats` carries `disk`. That key is new in v5, so it says which
-version is really running.
+Then check that `/stats` carries `disk`, which means v5 or later. v5 and v6 look
+the same there, so tell them apart on the Jetson:
+`grep -c hang_up ~/oled_proxy.py` prints 0 for v5.
 
 The two machines can be upgraded in either order. The Pi only takes readings
 from `/stats` when the payload actually carries `temps_c`, so an older proxy

@@ -2,7 +2,7 @@
 
 Covers what the MODELLER tab promises: which models share a file, what may be
 created, that a download can be followed and cancelled, and that a disk which is
-too small is noticed. Also oled_proxy_v5's disk reading. Needs flask.
+too small is noticed. Also oled_proxy_v6's disk reading. Needs flask.
 
     python test_models.py
 """
@@ -14,7 +14,7 @@ import time
 
 # Installs the luma stubs oled_proxy needs, as a side effect.
 import test_led_states                              # noqa: F401
-import oled_proxy_v5 as P
+import oled_proxy_v6 as P
 import mock_pi_v3 as M
 
 APP, O = M.APP, M.OLLAMA
